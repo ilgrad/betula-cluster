@@ -188,6 +188,16 @@ All notable changes to this project are documented here. The format follows
   optional: it is imported only when scikit-learn asks for the tags.
 - **The `persistence` feature no longer pulls in `flate2`.** Only the Python bindings compress a
   saved model, so `flate2` moves to the `python` feature.
+- **The estimator refuses at construction every value its own `load` refuses.** The constructor,
+  the one-shot `fit_predict` and `load` now share one rule set: `threshold` finite and ≥ 0,
+  `huber_k` and `balance` finite and > 0, `decay` in (0, 1], and for `absorb="chi2"` /
+  `"subspace"` a finite `chi2_scale` > 0 and 0 < `chi2_p` < 1. Before, a NaN or infinite
+  `threshold`, an infinite `huber_k` or `balance`, or a negative `threshold` on a tree that never
+  rebuilt fitted and saved a model that `load` and `pickle.loads` refused as corrupt; a `decay` of
+  NaN, infinity or 1.5 acted as 1.0 and a negative one panicked in the head; a `chi2_p` outside
+  (0, 1) panicked at construction. `load` also refuses a file whose tree and estimator disagree on
+  the dimension, which used to load and panic in `predict`. Calls with valid values keep their
+  labels; a model file holding one of these values no longer loads.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.

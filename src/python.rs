@@ -414,6 +414,60 @@ fn check_tree_shape(branching: usize, leaf_cap: usize) -> PyResult<()> {
     Ok(())
 }
 
+/// The scalar knobs of a tree, checked by one rule set wherever a value enters: the estimator's
+/// constructor, the one-shot `fit_predict`, and [`decode`] for a model read from bytes. `decay` is
+/// `None` on the one-shot path, which has no stream to decay.
+///
+/// Before this, each entry point checked a different subset. The constructor caught `huber_k` and
+/// `balance` only for sign, `CFTree::validate` caught them for finiteness only at load, and nothing
+/// caught `threshold` or `decay`: a NaN threshold fitted, saved, and then failed to load; a negative
+/// `decay` loaded and panicked in a head; a `chi2_p` outside (0, 1) reached the assertion in
+/// `chi2_quantile` and panicked at construction.
+fn check_scalars(
+    threshold: f64,
+    absorb: &str,
+    chi2_p: f64,
+    chi2_scale: f64,
+    huber_k: Option<f64>,
+    balance: Option<f64>,
+    decay: Option<f64>,
+) -> Result<(), String> {
+    if !(threshold.is_finite() && threshold >= 0.0) {
+        return Err(format!(
+            "threshold must be a finite number >= 0 (a squared distance), got {threshold}"
+        ));
+    }
+    if matches!(absorb, "chi2" | "subspace") && !(chi2_p > 0.0 && chi2_p < 1.0) {
+        return Err(format!(
+            "absorb='{absorb}' requires 0 < chi2_p < 1 (a χ² coverage probability), got {chi2_p}"
+        ));
+    }
+    // The accepted `absorb` names and the χ²-scale rule belong to `resolve_gate`; ask it with a
+    // placeholder `dim` and drop the gate it builds, rather than restating them here.
+    resolve_gate::<f64>(absorb, 1, chi2_p, chi2_scale, threshold)?;
+    if huber_k.is_some_and(|k| !(k.is_finite() && k > 0.0)) {
+        return Err(
+            "huber_k must be a finite number > 0 (per-dimension std multiplier), or None to disable"
+                .into(),
+        );
+    }
+    if balance.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
+        return Err(
+            "balance must be a finite number > 0 (multiple of the n / max_leaves ideal), \"auto\" \
+             to let the tree decide, or None to disable"
+                .into(),
+        );
+    }
+    if decay.is_some_and(|d| !(d > 0.0 && d <= 1.0)) {
+        return Err(format!(
+            "decay must be in (0, 1]: the factor every chunk's arrival multiplies the tree's mass \
+             by, 1 to keep it all, got {}",
+            decay.unwrap_or(f64::NAN)
+        ));
+    }
+    Ok(())
+}
+
 /// `min_samples` as the density heads take it: an explicit point count, or the `0` sentinel that
 /// asks for [`auto_min_samples`] once the leaf features exist.
 ///
@@ -2614,6 +2668,8 @@ fn fit_predict<'py>(
     require_dimensionwise_feature(feature, kind, method)?;
     require_lorentz_pairing(distance, absorb, kind)?;
     let (balance, auto_balance) = parse_balance(balance)?;
+    check_scalars(threshold, absorb, chi2_p, chi2_scale, None, balance, None)
+        .map_err(PyValueError::new_err)?;
     let (labels, leaves) = if let Ok(a) = data.extract::<PyReadonlyArray2<'py, f64>>() {
         run_oneshot::<f64>(
             py,
@@ -2715,9 +2771,10 @@ fn resolve_gate<R: Real>(
         "radius" => Ok((AbsorbKind::Radius, thr)),
         "lorentz" => Ok((AbsorbKind::Lorentz, thr)),
         "chi2" => {
-            if chi2_scale <= 0.0 {
+            if !(chi2_scale.is_finite() && chi2_scale > 0.0) {
                 return Err(
-                    "absorb='chi2' requires chi2_scale > 0 (the within-cluster variance scale)",
+                    "absorb='chi2' requires a finite chi2_scale > 0 (the within-cluster variance \
+                     scale)",
                 );
             }
             let s0 = R::from_f64(chi2_scale).unwrap();
@@ -2728,9 +2785,10 @@ fn resolve_gate<R: Real>(
         // Same units and the same prior as `chi2`; it differs only in reading the leaf's own basis
         // where the feature model carries one, so it shares the argument validation verbatim.
         "subspace" => {
-            if chi2_scale <= 0.0 {
+            if !(chi2_scale.is_finite() && chi2_scale > 0.0) {
                 return Err(
-                    "absorb='subspace' requires chi2_scale > 0 (the within-cluster variance scale)",
+                    "absorb='subspace' requires a finite chi2_scale > 0 (the within-cluster variance \
+                     scale)",
                 );
             }
             let s0 = R::from_f64(chi2_scale).unwrap();
@@ -2805,14 +2863,23 @@ impl<R: Real> TreeState<R> {
         }
     }
 
-    /// [`CFTree::validate`] for whichever feature model this state holds.
-    fn validate(&self) -> Result<(), String> {
-        match self {
-            TreeState::Spherical(t) => t.validate(),
-            TreeState::Diagonal(t) => t.validate(),
-            TreeState::Full(t) => t.validate(),
-            TreeState::Fd(t) => t.validate(),
+    /// [`CFTree::validate`] for whichever feature model this state holds, and the tree's dimension
+    /// against the estimator's `dim`. The estimator checks every query row against `dim` and the
+    /// tree reads its own number of coordinates from it, so a file where the two disagree loaded
+    /// and then panicked in `predict` with an index past the row.
+    fn validate(&self, dim: usize) -> Result<(), String> {
+        let tree_dim = match self {
+            TreeState::Spherical(t) => t.validate().map(|()| t.dim()),
+            TreeState::Diagonal(t) => t.validate().map(|()| t.dim()),
+            TreeState::Full(t) => t.validate().map(|()| t.dim()),
+            TreeState::Fd(t) => t.validate().map(|()| t.dim()),
+        }?;
+        if tree_dim != dim {
+            return Err(format!(
+                "the tree is {tree_dim}-dimensional and the estimator {dim}-dimensional"
+            ));
         }
+        Ok(())
     }
 
     /// The heaviest leaf's share of the mass, in `f64` whatever the tree's element type.
@@ -5025,20 +5092,17 @@ impl Betula {
         }
         require_dimensionwise_feature(feature, kind, method)?;
         require_lorentz_pairing(distance, absorb, kind)?;
-        // The estimator rejects a bad `absorb` at construction, before any data has fixed `dim`, but
-        // the accepted names and the χ²-scale rule belong to `resolve_gate`. Ask it with a
-        // placeholder `dim` and drop the gate it builds, rather than restating them here where the
-        // two lists had already drifted apart.
-        resolve_gate::<f64>(absorb, 1, chi2_p, chi2_scale, threshold)
-            .map_err(PyValueError::new_err)?;
-        if let Some(k) = huber_k {
-            if k <= 0.0 || k.is_nan() {
-                return Err(PyValueError::new_err(
-                    "huber_k must be > 0 (per-dimension std multiplier), or None to disable",
-                ));
-            }
-        }
         let (balance, balance_auto) = parse_balance(balance)?;
+        check_scalars(
+            threshold,
+            absorb,
+            chi2_p,
+            chi2_scale,
+            huber_k,
+            balance,
+            Some(decay),
+        )
+        .map_err(PyValueError::new_err)?;
         parse_n_init(n_init, kind, method)?; // validated here, lowered to the sentinel at use
         parse_head_options(
             method,
@@ -6109,6 +6173,16 @@ fn decode(bytes: &[u8]) -> PyResult<Betula> {
             "corrupt model: a stream's rows graph needs leaf_graph='rows' and one count per leaf",
         ));
     }
+    check_scalars(
+        est.threshold,
+        &est.absorb,
+        est.chi2_p,
+        est.chi2_scale,
+        est.huber_k,
+        est.balance,
+        Some(est.decay),
+    )
+    .map_err(|why| PyValueError::new_err(format!("corrupt model: {why}")))?;
     let nearest_leaf = matches!(est.rule, Some(PointRule::NearestLeaf));
     if version != SCHEMA_VERSION_ROWS && (version == SCHEMA_VERSION_LEAF) != nearest_leaf {
         return Err(PyValueError::new_err(format!(
@@ -6147,8 +6221,8 @@ fn decode(bytes: &[u8]) -> PyResult<Betula> {
         }
     }
     for state in [
-        est.state64.as_ref().map(TreeState::validate),
-        est.state32.as_ref().map(TreeState::validate),
+        est.state64.as_ref().map(|t| t.validate(est.dim)),
+        est.state32.as_ref().map(|t| t.validate(est.dim)),
     ]
     .into_iter()
     .flatten()
@@ -7654,6 +7728,8 @@ fn fit_predict_sparse<'py>(
     let m = parse_parametric(method)?;
     let n_init = parse_n_init(n_init, Kind::Parametric(m), method)?;
     let max_iter = parse_max_iter(max_iter)?;
+    check_scalars(threshold, "euclidean", 0.95, 0.0, None, None, None)
+        .map_err(PyValueError::new_err)?;
     let spec = parse_projection(projection, projection_dim, projection_max_iter)?;
     let data = data.as_slice()?;
     if matches!(spec.map(|s| s.kind), Some(ProjectionKind::Nmf { .. })) {

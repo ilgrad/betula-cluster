@@ -2308,6 +2308,115 @@ def test_a_model_whose_root_is_past_its_own_arena_is_refused(tmp_path):
         betula_cluster.Betula.load(str(path))
 
 
+def _patch_saved_model(path, key, value):
+    """Rewrite the first CBOR value stored under the text key `key` in a saved model.
+
+    `value` is an `int` below 24 (a CBOR immediate) or a `float` (written as a CBOR double, whatever
+    width the encoder chose for the original).
+    """
+    import gzip
+    import struct
+
+    plain = bytearray(gzip.decompress(path.read_bytes()))
+    i = plain.index(bytes([0x60 + len(key)]) + key.encode()) + 1 + len(key)
+    if isinstance(value, float):
+        width = {0xF9: 2, 0xFA: 4, 0xFB: 8}[plain[i]]
+        plain[i : i + 1 + width] = b"\xfb" + struct.pack(">d", value)
+    else:
+        assert plain[i] < 0x18 and 0 <= value < 0x18, "both must be CBOR immediates"
+        plain[i] = value
+    path.write_bytes(gzip.compress(bytes(plain), 1))
+
+
+def test_a_model_with_a_decay_outside_the_unit_interval_is_refused(tmp_path):
+    """`decay = -0.5` written into a saved model used to load, then panic in the k-means head at the
+    next `partial_fit()` (an index of `usize::MAX`), as a `PanicException` that `except Exception`
+    does not catch."""
+    x = np.random.default_rng(0).normal(size=(200, 3))
+    est = betula_cluster.Betula(n_clusters=2, method="kmeans", max_leaves=40, decay=0.5).fit(x)
+    path = tmp_path / "model.betula"
+    est.save(str(path))
+    _patch_saved_model(path, "decay", -0.5)
+    with pytest.raises(ValueError, match=r"corrupt model: decay must be in \(0, 1\]"):
+        betula_cluster.Betula.load(str(path))
+
+
+def test_a_model_whose_tree_and_estimator_disagree_on_the_dimension_is_refused(tmp_path):
+    """The estimator checks a query's width against its own `dim`, the tree reads its own number of
+    coordinates from the row; a file where the two disagree loaded and `predict` panicked."""
+    x = np.random.default_rng(0).normal(size=(200, 3))
+    est = betula_cluster.Betula(n_clusters=2, method="kmeans", max_leaves=40).fit(x)
+    path = tmp_path / "model.betula"
+    est.save(str(path))
+    _patch_saved_model(path, "dim", 2)
+    with pytest.raises(ValueError, match="the tree is 3-dimensional and the estimator 2-dim"):
+        betula_cluster.Betula.load(str(path))
+
+
+_UNLOADABLE_SCALARS = [
+    ({"decay": -0.5}, "decay must be in"),
+    ({"decay": 0.0}, "decay must be in"),
+    ({"decay": 1.5}, "decay must be in"),
+    ({"decay": float("nan")}, "decay must be in"),
+    ({"decay": float("inf")}, "decay must be in"),
+    ({"decay": float("-inf")}, "decay must be in"),
+    ({"threshold": -1.0}, "threshold must be a finite number >= 0"),
+    ({"threshold": float("nan")}, "threshold must be a finite number >= 0"),
+    ({"threshold": float("inf")}, "threshold must be a finite number >= 0"),
+    ({"huber_k": float("inf")}, "huber_k must be a finite number > 0"),
+    ({"balance": float("inf")}, "balance must be a finite number > 0"),
+    ({"absorb": "chi2", "chi2_scale": float("nan")}, "requires a finite chi2_scale > 0"),
+    ({"absorb": "chi2", "chi2_scale": float("inf")}, "requires a finite chi2_scale > 0"),
+    ({"absorb": "chi2", "chi2_scale": 1.0, "chi2_p": 0.0}, "requires 0 < chi2_p < 1"),
+    ({"absorb": "chi2", "chi2_scale": 1.0, "chi2_p": 1.0}, "requires 0 < chi2_p < 1"),
+    ({"absorb": "chi2", "chi2_scale": 1.0, "chi2_p": 1.5}, "requires 0 < chi2_p < 1"),
+    ({"absorb": "chi2", "chi2_scale": 1.0, "chi2_p": float("nan")}, "requires 0 < chi2_p < 1"),
+]
+
+
+@pytest.mark.parametrize(("params", "message"), _UNLOADABLE_SCALARS)
+def test_the_estimator_refuses_a_scalar_its_own_loader_refuses(params, message):
+    """Each value here used to fit: a NaN threshold or an infinite `huber_k` then saved a model that
+    `load` refused, a `chi2_p` outside (0, 1) panicked in `chi2_quantile`, a negative `decay`
+    panicked in a head. One validator now serves the constructor, the one-shot path and `load`."""
+    x = np.random.default_rng(0).normal(size=(200, 3))
+    with pytest.raises(ValueError, match=message):
+        betula_cluster.Betula(n_clusters=2, method="kmeans", max_leaves=40, **params).fit(x)
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [p for p in _UNLOADABLE_SCALARS if "decay" not in p[0] and "huber_k" not in p[0]],
+)
+def test_the_one_shot_path_refuses_the_same_scalars(params, message):
+    x = np.random.default_rng(0).normal(size=(200, 3))
+    with pytest.raises(ValueError, match=message):
+        betula_cluster.fit_predict(x, n_clusters=2, method="kmeans", max_leaves=40, **params)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"threshold": 0.0},
+        {"threshold": -0.0},
+        {"threshold": 1e300},
+        {"huber_k": 1e308},
+        {"balance": 1e300},
+        {"decay": 1.0},
+        {"decay": 5e-324},
+        {"absorb": "chi2", "chi2_scale": 1e300, "chi2_p": 1e-300},
+    ],
+)
+def test_a_fit_the_estimator_accepts_survives_a_pickle_round_trip(params):
+    import pickle
+
+    x = np.random.default_rng(0).normal(size=(200, 3))
+    est = betula_cluster.Betula(n_clusters=1, method="kmeans", max_leaves=40, **params).fit(x)
+    est.partial_fit(x).partial_fit()
+    back = pickle.loads(pickle.dumps(est))
+    np.testing.assert_array_equal(back.predict(x), est.predict(x))
+
+
 def test_a_snapshot_written_by_0_6_0_still_loads():
     """A committed snapshot from the released 0.6.0 wheel, loaded by the current build.
 
