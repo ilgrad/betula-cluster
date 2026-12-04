@@ -87,14 +87,20 @@ impl KllSketch {
                 }
                 self.compactors[h].sort_by(|a, b| a.partial_cmp(b).unwrap());
                 let offset = self.coin();
-                let promoted: Vec<f64> = self.compactors[h]
+                // Only pairs compact: one of two items of weight `2^h` becomes one of `2^(h+1)`.
+                // With an odd count the smallest item stays at its level, as in the reference
+                // implementation. Dropping it lost `2^h` of weight per odd compaction, so the stored
+                // weight drifted from `n` (−694 … +715 at n = 1e5, k = 200) and `rank(max)` could
+                // exceed `count`.
+                let odd = self.compactors[h].len() % 2;
+                let promoted: Vec<f64> = self.compactors[h][odd..]
                     .iter()
                     .skip(offset)
                     .step_by(2)
                     .copied()
                     .collect();
                 self.compactors[h + 1].extend(promoted);
-                self.compactors[h].clear();
+                self.compactors[h].truncate(odd);
                 self.size = self.compactors.iter().map(|c| c.len()).sum();
                 break;
             }
@@ -274,6 +280,23 @@ mod tests {
             "merged rank error too large"
         );
         assert_eq!(a.max(), (total - 1) as f64);
+    }
+
+    /// Every compaction must conserve weight, so the stored weight is the count exactly. Dropping
+    /// the odd item of an odd-sized compactor made it drift by hundreds at n = 1e5.
+    #[test]
+    fn the_stored_weight_is_the_count_on_every_seed() {
+        for seed in 0..200u64 {
+            let mut s = KllSketch::new(200, seed);
+            let mut rng = SplitMix64::new(seed);
+            let n = 20_000 + (seed as usize % 7) * 1_013;
+            for _ in 0..n {
+                s.update(rng.next_f64());
+            }
+            let stored: u64 = s.cdf().last().map_or(0, |&(_, w)| w);
+            assert_eq!(stored, s.count(), "seed {seed}");
+            assert!(s.rank(s.max()) <= s.count(), "seed {seed}");
+        }
     }
 
     #[test]

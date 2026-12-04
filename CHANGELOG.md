@@ -215,6 +215,11 @@ All notable changes to this project are documented here. The format follows
   return in 30 s. The count now moves to the next occupied bucket in one step, which is where the
   walk ended, so every sketch holds the same counts as before. Once a store has collapsed, the
   `alpha` guarantee covers only the quantiles above its lowest bucket; the docstring now says so.
+- **`KllSketch` keeps the weight of every value it was given.** A compaction of an odd number of
+  items paired all of them but one and dropped that one, so the stored weight drifted from `count`
+  (−694 … +715 at `n = 1e5`, `k = 200`, on 400 of 400 seeds), `rank(max)` could exceed `count`, and
+  `quantile(0.995)` could return the maximum. The odd item now stays at its level, as in the
+  reference implementation. Sketch answers change wherever an odd compaction happened.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.
