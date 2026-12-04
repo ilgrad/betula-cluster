@@ -6,6 +6,8 @@
 //! passes the target rank. Negatives use a mirror store, exact zeros a separate counter. Unlike
 //! KLL's uniform rank error, the error here is *relative* — ideal for skewed, positive,
 //! long-tailed data (latencies, sizes). `max_bins` bounds memory by collapsing the lowest buckets.
+//! Once a store has collapsed, the `α` guarantee holds only for quantiles that fall in buckets above
+//! the lowest one left: everything below it is counted there and reported at its value.
 
 use std::collections::HashMap;
 
@@ -62,12 +64,20 @@ impl DdSketch {
         2.0 * self.gamma.powi(key) / (self.gamma + 1.0)
     }
 
-    /// Collapse the lowest buckets of `store` until at most `max_bins` remain (merge `min → min+1`).
+    /// Collapse the lowest buckets of `store` until at most `max_bins` remain: the lowest bucket's
+    /// count moves into the next-lowest *occupied* bucket.
+    ///
+    /// That is where moving it to `min + 1`, one key at a time, ends — an empty key never shrinks
+    /// the store, so the walk goes on until it lands on an occupied one. The walk cost one step per
+    /// empty key in between: a value `x` far below the stored range at `α = 0.001` is about
+    /// `ln(range / x) / 0.002` keys away, and 20 000 updates of `1e-9` into a full store of values
+    /// near 1 did not return in 30 s. The jump gives the same store in one step.
     fn collapse(store: &mut HashMap<i32, u64>, max_bins: usize) {
         while store.len() > max_bins {
             let lo = *store.keys().min().unwrap();
             let c = store.remove(&lo).unwrap();
-            *store.entry(lo + 1).or_insert(0) += c;
+            let next = *store.keys().min().unwrap();
+            *store.get_mut(&next).unwrap() += c;
         }
     }
 
@@ -358,6 +368,26 @@ mod tests {
         assert_eq!(s.zero, 2);
         assert!(s.positive.is_empty() && s.negative.is_empty());
         assert_eq!(s.alpha(), 0.01);
+    }
+
+    /// A value far below a full store lands in its lowest bucket, the store the key-by-key walk
+    /// produced. The walk took one step per empty key, about 10 000 per update here: 20 000 such
+    /// updates did not return in 30 s, where the jump returns at once.
+    #[test]
+    fn a_value_far_below_a_full_store_collapses_into_its_lowest_bucket() {
+        let mut s = DdSketch::new(0.001, 64).unwrap();
+        for i in 0..64 {
+            s.update(1.01_f64.powi(i));
+        }
+        assert_eq!(s.positive.len(), 64, "the fixture must fill the store");
+        let mut walked = s.positive.clone();
+        let lowest = *walked.keys().min().unwrap();
+        for _ in 0..20_000 {
+            s.update(1e-9);
+        }
+        *walked.get_mut(&lowest).unwrap() += 20_000;
+        assert_eq!(s.positive, walked);
+        assert_eq!(s.count(), 20_064);
     }
 
     #[test]

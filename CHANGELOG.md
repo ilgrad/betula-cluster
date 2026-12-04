@@ -209,6 +209,12 @@ All notable changes to this project are documented here. The format follows
   below `2⁻⁶⁰` of the total weight is now dropped after each decay; it moves no `f64` sum over the
   tree. At `decay=0.5` a leaf crosses that 60 chunks after its last row. Streams that never reach it
   are unchanged.
+- **`DdSketch.update` no longer stalls on a value far below a full store.** Collapsing moved the
+  lowest bucket's count up one key at a time until it met an occupied bucket, one step per empty key
+  in between: 20 000 updates of `1e-9` into a full store of values near 1 at `alpha = 0.001` did not
+  return in 30 s. The count now moves to the next occupied bucket in one step, which is where the
+  walk ended, so every sketch holds the same counts as before. Once a store has collapsed, the
+  `alpha` guarantee covers only the quantiles above its lowest bucket; the docstring now says so.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.
