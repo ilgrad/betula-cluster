@@ -116,51 +116,61 @@ pub fn summary_mmd<R: Real, C: ClusterFeature<R>>(
     if dim == 0 {
         return R::zero();
     }
-    let rows: Vec<&[R]> = sample.chunks_exact(dim).collect();
-    if rows.is_empty() {
+    if sample.len() < dim {
         return R::zero();
     }
-    let total: R = leaves.iter().map(ClusterFeature::weight).sum();
-    if total <= R::zero() {
+    // Everything below runs in `f64` whatever `R` is. The answer is the small difference of three
+    // sums near 1 — `M²` terms in the last — and in `f32` their rounding was larger than the
+    // difference: a float32 model read 0.0 or 8.4e-2 where its own leaves, summed in `f64`, give
+    // 3.8e-3 … 4.5e-3. For `R = f64` the conversions are the identity and the value is unchanged.
+    let wide = |v: R| v.to_f64().unwrap_or(f64::NAN);
+    let sample: Vec<f64> = sample.iter().map(|&v| wide(v)).collect();
+    let rows: Vec<&[f64]> = sample.chunks_exact(dim).collect();
+    let means: Vec<Vec<f64>> = leaves
+        .iter()
+        .map(|f| f.mean().iter().map(|&v| wide(v)).collect())
+        .collect();
+    let weight: Vec<f64> = leaves.iter().map(|f| wide(f.weight())).collect();
+    let total: f64 = weight.iter().sum();
+    if total <= 0.0 {
         return R::zero();
     }
 
-    let h2 = match bandwidth {
-        Some(h) if h > R::zero() => h * h,
+    let h2 = match bandwidth.map(wide) {
+        Some(h) if h > 0.0 => h * h,
         _ => median_bandwidth_sq(&rows),
     };
-    let scale: Vec<R> = leaves.iter().map(leaf_scale).collect();
-    let m_inv = R::one() / R::from_usize(rows.len()).unwrap_or_else(R::one);
+    let scale: Vec<f64> = leaves.iter().map(|f| wide(leaf_scale(f))).collect();
+    let m_inv = 1.0 / rows.len() as f64;
 
-    let mut e_pp = R::zero();
-    for (i, fi) in leaves.iter().enumerate() {
-        for (j, fj) in leaves.iter().enumerate() {
-            let d2 = sq_euclidean(fi.mean(), fj.mean());
+    let mut e_pp = 0.0;
+    for (i, mi) in means.iter().enumerate() {
+        for (j, mj) in means.iter().enumerate() {
+            let d2 = sq_euclidean(mi, mj);
             let k = expected_kernel(d2, scale[i] + scale[j], h2, dim);
-            e_pp = e_pp + (fi.weight() / total) * (fj.weight() / total) * k;
+            e_pp += (weight[i] / total) * (weight[j] / total) * k;
         }
     }
 
-    let mut e_pq = R::zero();
-    for (i, fi) in leaves.iter().enumerate() {
-        let w = fi.weight() / total;
+    let mut e_pq = 0.0;
+    for (i, mi) in means.iter().enumerate() {
+        let w = weight[i] / total;
         for row in &rows {
-            let d2 = sq_euclidean(fi.mean(), row);
-            e_pq = e_pq + w * m_inv * expected_kernel(d2, scale[i], h2, dim);
+            let d2 = sq_euclidean(mi, row);
+            e_pq += w * m_inv * expected_kernel(d2, scale[i], h2, dim);
         }
     }
 
-    let mut e_qq = R::zero();
+    let mut e_qq = 0.0;
     for a in &rows {
         for b in &rows {
-            e_qq = e_qq + m_inv * m_inv * expected_kernel(sq_euclidean(a, b), R::zero(), h2, dim);
+            e_qq += m_inv * m_inv * expected_kernel(sq_euclidean(a, b), 0.0, h2, dim);
         }
     }
 
-    let two = R::one() + R::one();
     // Nonnegative in exact arithmetic — it is a squared norm in the RKHS — so a negative value is
     // cancellation between three sums of the same magnitude, not a distance.
-    (e_pp - two * e_pq + e_qq).max(R::zero()).sqrt()
+    R::from_f64((e_pp - 2.0 * e_pq + e_qq).max(0.0).sqrt()).unwrap_or_else(R::zero)
 }
 
 #[cfg(test)]

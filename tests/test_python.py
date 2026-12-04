@@ -7271,3 +7271,18 @@ def test_a_window_stream_refuses_a_chunk_with_a_timestamp_that_is_not_finite(bad
         ws.partial_fit(np.ones((2, 2)), np.array([0.5, bad]))
     ws.close_frame()
     assert [s[2] for s in ws.frame_spans()] == [1.0]
+
+
+def test_summary_mmd_of_a_float32_model_matches_its_float64_twin():
+    """The statistic is the small difference of three sums near 1, the last of M² terms. Summed in
+    float32 the rounding outgrew the difference: a float32 model read 0.0 or 8.4e-2 where the same
+    data in float64 read about 4e-3."""
+    rng = np.random.default_rng(0)
+    centres = rng.normal(scale=6.0, size=(4, 8))
+    x = centres[rng.integers(0, 4, 2000)] + rng.normal(size=(2000, 8))
+    got = {}
+    for dtype in (np.float64, np.float32):
+        est = betula_cluster.Betula(n_clusters=4, max_leaves=200, seed=0).fit(x.astype(dtype))
+        got[dtype] = est.summary_mmd(x.astype(dtype), bandwidth=4.0)
+    assert got[np.float64] > 1e-3
+    assert abs(got[np.float32] - got[np.float64]) <= 1e-2 * got[np.float64], got

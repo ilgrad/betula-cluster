@@ -230,6 +230,11 @@ All notable changes to this project are documented here. The format follows
   is not: −2.83 on a two-shape fixture, against a value in `[−1, 1]` by definition. Every partition
   in which some leaf sits nearer a foreign representative reads a different, higher value now; a
   leaf on a foreign representative scores −1 instead of 0.
+- **`summary_mmd` of a float32 model reads what the float64 model reads.** The statistic is the
+  small difference of three sums near 1, the last of `M²` terms, and in float32 their rounding was
+  larger than the difference: a float32 model returned 0.0, 0.0, 8.4e-2 and 0.0 where the float64
+  model and the float32 model's own leaves, summed in float64, read 3.8e-3 … 4.5e-3. It is now
+  summed in float64 for either width; float64 models return the same values as before.
 - **`equal_size=True` iterates to a fixed point, as documented.** The stopping test compared the
   first objective against an initial infinity, where `∞ − x ≤ 1e-10·∞` holds, so the loop stopped
   after one balanced assignment whatever `max_iter` said: 12–30 % above the converged objective at
