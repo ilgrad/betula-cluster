@@ -479,10 +479,16 @@ impl<R: Real, C: ClusterFeature<R>> WindowStream<R, C> {
             Some(end) if t >= end => {
                 self.close_frame();
                 // Snap forward by whole widths so frame boundaries stay on the same grid across a
-                // gap in the stream, without pushing an empty frame for every width in the gap.
-                let mut next = end;
-                while t >= next {
-                    next += self.frame_width;
+                // gap in the stream, without pushing an empty frame for every width in the gap. The
+                // width count is computed, not walked: a walk cost one step per width, so a gap of
+                // 1e13 widths did not return.
+                let w = self.frame_width;
+                let mut next = end + ((t - end) / w).floor().max(0.0) * w + w;
+                // The product rounds once; a boundary within an ulp of `t` can land a width off.
+                if next <= t {
+                    next += w;
+                } else if next - w > t {
+                    next -= w;
                 }
                 self.frame_end = Some(next);
             }

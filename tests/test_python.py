@@ -7235,3 +7235,39 @@ def test_explain_tree_refuses_a_tree_built_on_rescaled_rows(blobs, kw):
     est = betula_cluster.Betula(n_clusters=4, **kw).fit(x)
     with pytest.raises(ValueError, match="rescaled rows"):
         est.explain_tree()
+
+
+def test_a_window_stream_crosses_a_gap_of_1e13_widths_in_one_step():
+    """The frame grid used to be walked one width at a time across a gap: 1e13 widths did not
+    return. Two rows then, two frames now, the second on the grid of the first."""
+    ws = betula_cluster.WindowStream(frame_width=1.0, capacity=8)
+    ws.partial_fit(np.zeros((2, 2)), np.array([0.25, 1e13 + 0.5]))
+    ws.close_frame()
+    assert ws.n_frames_ == 2
+    assert [s[2] for s in ws.frame_spans()] == [1.0, 1.0]
+
+
+def test_a_window_stream_gap_keeps_the_frame_grid():
+    """Across a gap of several widths the next frame still closes on the grid of the first: rows at
+    7.0 and 7.5 share the cell [6, 8), and a row at 8.1 opens the next one."""
+    ws = betula_cluster.WindowStream(frame_width=2.0, capacity=8)
+    ws.partial_fit(np.zeros((4, 1)), np.array([0.0, 7.0, 7.5, 8.1]))
+    ws.close_frame()
+    assert [s[2] for s in ws.frame_spans()] == [1.0, 2.0, 1.0]
+
+
+@pytest.mark.parametrize("width", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_window_stream_refuses_a_frame_width_that_is_not_a_positive_number(width):
+    with pytest.raises(ValueError, match="frame_width must be a finite number > 0"):
+        betula_cluster.WindowStream(frame_width=width).partial_fit(np.zeros((1, 2)), 0.0)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_window_stream_refuses_a_chunk_with_a_timestamp_that_is_not_finite(bad):
+    """Checked before any row goes in, so the refused chunk leaves the stream as it was."""
+    ws = betula_cluster.WindowStream(frame_width=1.0)
+    ws.partial_fit(np.zeros((1, 2)), 0.0)
+    with pytest.raises(ValueError, match="times must be finite; row 1"):
+        ws.partial_fit(np.ones((2, 2)), np.array([0.5, bad]))
+    ws.close_frame()
+    assert [s[2] for s in ws.frame_spans()] == [1.0]

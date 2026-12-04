@@ -6267,6 +6267,13 @@ impl PyWindowStream {
         seed: u64,
     ) -> PyResult<Self> {
         check_tree_shape(branching, leaf_cap)?;
+        if !(frame_width.is_finite() && frame_width > 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "frame_width must be a finite number > 0 (stream-time units), got {frame_width}"
+            )));
+        }
+        check_scalars(threshold, "euclidean", 0.95, 0.0, None, None, None)
+            .map_err(PyValueError::new_err)?;
         Ok(Self {
             frame_width,
             capacity,
@@ -6307,6 +6314,15 @@ impl PyWindowStream {
             return Err(PyValueError::new_err(
                 "times must carry one timestamp per row of data",
             ));
+        }
+        // Checked before any row goes in, so a refused chunk leaves the stream as it was. A NaN
+        // compares false against every frame boundary and an infinity is past all of them: the
+        // first sat in the open frame for ever, the second closed it on a boundary at infinity.
+        if let Some(i) = times.iter().position(|t| !t.is_finite()) {
+            return Err(PyValueError::new_err(format!(
+                "times must be finite; row {i} is stamped {}",
+                times[i]
+            )));
         }
         if let Some(ws) = &self.inner {
             if ws.dim() != dim {

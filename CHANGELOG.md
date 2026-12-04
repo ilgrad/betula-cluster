@@ -209,6 +209,11 @@ All notable changes to this project are documented here. The format follows
   below `2⁻⁶⁰` of the total weight is now dropped after each decay; it moves no `f64` sum over the
   tree. At `decay=0.5` a leaf crosses that 60 chunks after its last row. Streams that never reach it
   are unchanged.
+- **`WindowStream` crosses any gap in the stream at once, and refuses timestamps it cannot place.**
+  A gap of `g` frame widths cost `O(g)`: a gap of `1e13` widths, or an infinite timestamp, did not
+  return. The next frame boundary is now computed, on the same grid. A non-finite timestamp raises
+  `ValueError` before any row of its chunk goes in, and `frame_width` must be a finite number > 0
+  and `threshold` a finite number ≥ 0, where `frame_width ≤ 0` and NaN were silently read as 1.
 - **`DdSketch.update` no longer stalls on a value far below a full store.** Collapsing moved the
   lowest bucket's count up one key at a time until it met an occupied bucket, one step per empty key
   in between: 20 000 updates of `1e-9` into a full store of values near 1 at `alpha = 0.001` did not
