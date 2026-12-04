@@ -1760,6 +1760,26 @@ origin, which squares `x − o`. Needing no count has a price — a small
 `float32` fit past the bound that happened to stay in range is refused too. Rescale the data, or pass
 `float64`.
 
+### Rows in a file larger than memory — `np.memmap`
+
+`fit` and `predict` read a C-ordered `float32` or `float64` array where it lies and do not copy it.
+So a memory-mapped file needs no chunking loop:
+
+```python
+X = np.memmap("rows.f32", dtype=np.float32, mode="r", shape=(n_rows, dim))
+est = betula_cluster.Betula(n_clusters=20, max_leaves=2000).fit(X)   # the file is paged, not loaded
+labels = est.predict(X)
+```
+
+Measured on 2 000 000 × 64 `float32` rows (a 488 MB file): the fit added 0.5 MB of anonymous memory,
+and the same fit on the rows loaded into an `ndarray` added 2.0 MB. A 1 000 000 × 64 `float64` file
+added 3.2 MB. The pages of the file count in the process RSS while they are mapped, but they are
+page cache: the kernel drops them under memory pressure, and they never reach swap.
+
+Any other `dtype` — integers, `bool`, `float16` — is converted to a `float64` copy of the whole
+array first, 8 bytes per value. Convert such a file to `float32` once, or feed it to `partial_fit`
+in chunks.
+
 ## Saving and loading a model
 
 ```python
