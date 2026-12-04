@@ -1696,7 +1696,11 @@ and its `coordinate` lens. `predict`, `predict_proba`, `outlier_scores` and `sum
 their rows the same way. A cluster feature's scatter does not depend on where the origin is, so the
 summary is the same one, held where `float32` has its precision. One leaf of 200 000 rows at
 `|μ|/σ = 10⁴` (`W*` ≈ 1 700): 2.8·10⁻² σ off before, 1.2·10⁻⁸ σ after, against 1.7·10⁻¹⁰ σ for a
-`float64` tree. `o` is fixed at the first `partial_fit` chunk and saved with the model.
+`float64` tree. `o` is fixed at the first `partial_fit` chunk and saved with the model. So a
+`float32` result depends on how the rows were chunked, at the level of `float32` rounding: one
+`fit` takes `o` from every row and a stream from its first chunk. On one fixture the same rows,
+fitted whole and streamed in two chunks, gave leaf means up to `1.9·10⁻⁶` apart; a `float64` tree
+gives them bit for bit equal.
 
 What is left is the leaf's distance from the median rather than from zero, `|μ − o|/σ`, which grows
 with the number of leaves in low dimension: standardized 2-D data at 4 000 leaves reaches `W*` near
