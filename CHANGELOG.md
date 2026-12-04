@@ -220,6 +220,11 @@ All notable changes to this project are documented here. The format follows
   (−694 … +715 at `n = 1e5`, `k = 200`, on 400 of 400 seeds), `rank(max)` could exceed `count`, and
   `quantile(0.995)` could return the maximum. The odd item now stays at its level, as in the
   reference implementation. Sketch answers change wherever an odd compaction happened.
+- **Both silhouettes of `validity()` are `(b − a)/max(a, b)`.** They were computed as `1 − a/b`,
+  which equals the definition when a leaf is nearer its own cluster and has no lower bound when it
+  is not: −2.83 on a two-shape fixture, against a value in `[−1, 1]` by definition. Every partition
+  in which some leaf sits nearer a foreign representative reads a different, higher value now; a
+  leaf on a foreign representative scores −1 instead of 0.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.

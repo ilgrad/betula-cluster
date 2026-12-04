@@ -247,12 +247,27 @@ pub fn medoid_silhouette<R: Real, C: ClusterFeature<R>>(
             .map(|&l| to(medoid[l]))
             .fold(f64::INFINITY, f64::min);
         // Every distance carries the leaf's own spread, so `other` is zero only for a zero-width
-        // leaf sitting exactly on a foreign medoid — a coincident-cluster degeneracy, score 0.
-        let s = if other > 0.0 { 1.0 - own / other } else { 0.0 };
+        // leaf sitting exactly on a foreign medoid, which the definition scores −1.
+        let s = silhouette_term(own, other);
         acc += w * s;
         mass += w;
     }
     if mass > 0.0 { acc / mass } else { 0.0 }
+}
+
+/// One silhouette term, `(b − a) / max(a, b)` (Rousseeuw 1987), from the distance `own` to the
+/// leaf's own cluster and `other` to the nearest foreign one; `0` where both vanish.
+///
+/// Both indices used to write it `1 − a/b`, which equals the definition when `a ≤ b` and has no
+/// lower bound when `a > b`: a leaf nearer a foreign cluster than its own read −81.5 on a two-shape
+/// fixture, and the index −2.83 where the definition gives a value in `[−1, 1]`.
+fn silhouette_term(own: f64, other: f64) -> f64 {
+    let scale = own.max(other);
+    if scale > 0.0 {
+        (other - own) / scale
+    } else {
+        0.0
+    }
 }
 
 /// Simplified (centroid) silhouette on the leaf summary, in the squared-distance form; higher is
@@ -310,8 +325,8 @@ pub fn simplified_silhouette<R: Real, C: ClusterFeature<R>>(
             .map(|&l| to(l))
             .fold(f64::INFINITY, f64::min);
         // As in `medoid_silhouette`: every distance carries the leaf's own spread, so a zero here
-        // means a zero-width leaf sitting exactly on a foreign centroid — coincident clusters.
-        let s = if other > 0.0 { 1.0 - own / other } else { 0.0 };
+        // means a zero-width leaf sitting exactly on a foreign centroid, scored −1.
+        let s = silhouette_term(own, other);
         acc += w * s;
         mass += w;
     }
@@ -509,9 +524,9 @@ mod tests {
         assert!(medoid_silhouette(&feats, &merged, 3) < good);
     }
 
-    /// The simplified silhouette from the raw points, written from the definition: mean squared
-    /// distance to the own centroid over the same to the nearest foreign centroid, or `0` where
-    /// that denominator vanishes.
+    /// The simplified silhouette from the raw points, written from the definition: with `a` the
+    /// squared distance to the own centroid and `b` to the nearest foreign one, the mean of
+    /// `(b − a)/max(a, b)`, or `0` where both vanish.
     fn reference_simplified(points: &[Vec<f64>], labels: &[usize], k: usize) -> f64 {
         let d = points[0].len();
         let mut cent = vec![vec![0.0; d]; k];
@@ -536,7 +551,12 @@ mod tests {
                 .filter(|&l| l != j)
                 .map(|l| sq(p, &cent[l]))
                 .fold(f64::INFINITY, f64::min);
-            acc += if other > 0.0 { 1.0 - own / other } else { 0.0 };
+            let scale = own.max(other);
+            acc += if scale > 0.0 {
+                (other - own) / scale
+            } else {
+                0.0
+            };
         }
         acc / points.len() as f64
     }
@@ -550,6 +570,32 @@ mod tests {
         let got = simplified_silhouette(&feats, &truth, 3);
         let want = reference_simplified(&pts, &truth, 3);
         assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    }
+
+    /// Points labelled against their nearest centroid have `a > b`, where `1 − a/b` has no lower
+    /// bound. Every term of the definition lies in `[−1, 1]`, so the mean does too.
+    #[test]
+    fn a_silhouette_of_mislabelled_points_stays_in_minus_one_to_one() {
+        let mut rng = SplitMix64::new(11);
+        let mut pts = Vec::new();
+        let mut labels = Vec::new();
+        for (c, x0) in [(0usize, 0.0), (1, 10.0)] {
+            for _ in 0..40 {
+                pts.push(vec![x0 + rng.next_f64(), rng.next_f64()]);
+                labels.push(c);
+            }
+        }
+        // A tenth of each cluster carries the other label.
+        for i in (0..80).step_by(10) {
+            labels[i] = 1 - labels[i];
+        }
+        let feats = leaf_per_point(&pts);
+        let got = simplified_silhouette(&feats, &labels, 2);
+        let want = reference_simplified(&pts, &labels, 2);
+        assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+        assert!((-1.0..=1.0).contains(&got), "{got}");
+        let medoid = medoid_silhouette(&feats, &labels, 2);
+        assert!((-1.0..=1.0).contains(&medoid), "{medoid}");
     }
 
     #[test]
@@ -737,8 +783,8 @@ mod tests {
     }
 
     /// Medoid silhouette from the raw points: each cluster's medoid is its point nearest the
-    /// centroid, and a point scores `1 − ‖x − m_own‖² / min_other ‖x − m‖²`, or `0` where the
-    /// denominator vanishes.
+    /// centroid, and a point scores `(b − a)/max(a, b)` with `a = ‖x − m_own‖²` and
+    /// `b = min_other ‖x − m‖²`, or `0` where both vanish.
     fn reference_medoid(points: &[Vec<f64>], labels: &[usize], k: usize) -> f64 {
         let cent = point_centroids(points, labels, k);
         let medoid: Vec<Option<&Vec<f64>>> = (0..k)
@@ -762,7 +808,12 @@ mod tests {
                     .filter_map(|l| medoid[l])
                     .map(|m| sq(p, m))
                     .fold(f64::INFINITY, f64::min);
-                if other > 0.0 { 1.0 - own / other } else { 0.0 }
+                let scale = own.max(other);
+                if scale > 0.0 {
+                    (other - own) / scale
+                } else {
+                    0.0
+                }
             })
             .sum();
         s / points.len() as f64
@@ -795,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn a_point_on_a_foreign_representative_scores_zero_rather_than_minus_infinity() {
+    fn a_point_on_a_foreign_representative_scores_minus_one_rather_than_minus_infinity() {
         // Cluster 1 owns a point at the origin, which is both cluster 0's centroid and its medoid.
         let pts: Vec<Vec<f64>> = [[-1.0], [0.0], [1.0], [0.0], [9.0], [10.0], [11.0]]
             .iter()
