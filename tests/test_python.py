@@ -5629,7 +5629,7 @@ def test_export_coreset_without_a_size_is_the_unsampled_summary_it_always_was(bl
 
 
 def test_summary_epsilon_grows_with_the_factor_it_is_asked_to_defend(blobs):
-    """`rho` scales with `alpha`, and the bound is `4*sqrt(rho) + 4*rho` — monotone, and strictly
+    """`rho` scales with `alpha`, and the bound is `2*sqrt(rho) + 2*rho` — monotone, and strictly
     positive whenever the leaves carry any within-leaf scatter at all."""
     x, _ = blobs
     est = betula_cluster.Betula(n_clusters=4, max_leaves=200, seed=0).fit(x)
@@ -5637,7 +5637,7 @@ def test_summary_epsilon_grows_with_the_factor_it_is_asked_to_defend(blobs):
     eps = [cs.summary_epsilon(a) for a in (0.5, 1.0, 2.0)]
     assert 0.0 < eps[0] < eps[1] < eps[2]
     rho = cs.offset / cs.reference_cost
-    assert eps[1] == pytest.approx(4.0 * rho**0.5 + 4.0 * rho)
+    assert eps[1] == pytest.approx(2.0 * rho**0.5 + 2.0 * rho)
 
 
 def test_summary_epsilon_of_a_lossless_summary_is_zero():

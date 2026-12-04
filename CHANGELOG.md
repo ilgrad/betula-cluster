@@ -250,6 +250,13 @@ All notable changes to this project are documented here. The format follows
   against the dense fit on a fixture, 1.000 after `sum_duplicates()`). A matrix not in canonical
   form is now summed and sorted once, on a copy, before either path reads it, so
   `canonical_order=True` also takes a matrix with unsorted indices instead of raising.
+- **`Coreset.summary_epsilon` returns `2√ρ + 2ρ`, half the old value.** The square root of the
+  k-means cost is 1-Lipschitz in the rows, and moving every row onto its leaf mean moves them by
+  `√Δ` in all, so `0 ≤ ĉost − cost ≤ 2√(Δ·cost) + 2Δ`; the triangle-inequality proof it replaced
+  gave `4√ρ + 4ρ`. On 400 exact instances (Maxima) the true gap reached 0.51 of the new bound.
+  The value still says nothing at 1 or more, which is the usual case in high dimension: at 2 000
+  leaves on MiniLM news embeddings, MNIST and 20-dimensional blobs it reads 2.5–3.3 at the fitted
+  centres' own cost (4.9–6.6 before). The docstring and USAGE now say so.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.

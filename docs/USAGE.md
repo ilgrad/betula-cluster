@@ -2061,9 +2061,14 @@ The error is two independent halves, and the API keeps them apart because they f
 `ĉost(C) = Σᵢ (Sᵢ + nᵢ‖μᵢ − C‖²)` is *exactly* the cost of sending every point of a leaf to the
 centre nearest that leaf's centroid, so it can only over-charge, and by a bounded amount:
 
-$$0 \le \hat{c}(C) - c(C) \le 4\sqrt{\Delta \cdot c(C)} + 4\Delta \qquad \text{for every } C, \text{ every } k$$
+$$0 \le \hat{c}(C) - c(C) \le 2\sqrt{\Delta \cdot c(C)} + 2\Delta \qquad \text{for every } C, \text{ every } k$$
 
-That is a relative error of `4√ρ + 4ρ` at `ρ = Δ / c(C)`, and `c(C) ≥ OPT_k` bounds it uniformly.
+The square root of the cost moves by no more than the points do, and moving every point onto its
+leaf's centroid moves them by `√Δ` in all; squaring gives the line above. That is a relative error
+of `2√ρ + 2ρ` at `ρ = Δ / c(C)`, and `c(C) ≥ OPT_k` bounds it uniformly. At 1 or more it says
+nothing, which is the usual case on high-dimensional embeddings: on MiniLM news embeddings, MNIST
+and 20-dimensional blobs at 2 000 leaves the bound at the fitted centres' own cost reads
+2.5–3.3.
 `Δ` is known exactly; `OPT_k` is not, so `coreset.summary_epsilon(alpha)` makes you name the
 approximation factor you assume rather than picking one for you — `reference_cost` upper-bounds
 `OPT_k`, so `summary_epsilon(1.0)` is optimistic, not a certificate.

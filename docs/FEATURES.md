@@ -111,7 +111,7 @@ A capability-by-capability reference. For runnable code see [`USAGE.md`](USAGE.m
   documented centroid-distance softmax *heuristic* for k-means / Ward / spectral / Leiden / HDBSCAN),
   `assignment_confidence`,
   `microcluster_proba_` (per-microcluster GMM responsibilities, GMM heads only), `export_coreset` (the leaves as weighted points, or with `size=` a
-  sensitivity-sampled `(k, ε)`-coreset carrying the `4√ρ + 4ρ` summarization bound it satisfies),
+  sensitivity-sampled `(k, ε)`-coreset carrying the `2√ρ + 2ρ` summarization bound it satisfies),
   `diagnostics`, `representatives`, `cluster_profile`.
 - **`DenStream`** — a separate streaming density clusterer (Cao et al., SDM 2006) over *fading*
   micro-clusters, for evolving streams where old data should decay out: `partial_fit` chunks, then

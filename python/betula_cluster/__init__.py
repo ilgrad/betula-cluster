@@ -225,7 +225,11 @@ class Coreset:
         return float((np.asarray(self.weights, dtype=np.float64) * d2.min(1)).sum() + self.offset)
 
     def summary_epsilon(self, alpha: float) -> float:
-        """Relative summarization error ``4√ρ + 4ρ`` at ``ρ = alpha · offset / reference_cost``.
+        """Relative summarization error ``2√ρ + 2ρ`` at ``ρ = alpha · offset / reference_cost``.
+
+        A value of 1 or more is no statement. On MiniLM news embeddings, MNIST and 20-dimensional
+        blobs at 2 000 leaves the bound at the fitted centres' own cost reads 2.5–3.3: in high
+        dimension most of the cost sits inside the leaves.
 
         ``alpha`` is required, not defaulted. ``reference_cost`` is the cost of an α-approximate
         solution and therefore **upper**-bounds ``OPT_k``, so ``offset / reference_cost``
@@ -243,7 +247,7 @@ class Coreset:
         if not (self.reference_cost > 0.0):
             return 0.0
         rho = max(alpha * self.offset / self.reference_cost, 0.0)
-        return 4.0 * rho**0.5 + 4.0 * rho
+        return 2.0 * rho**0.5 + 2.0 * rho
 
 
 @dataclass(frozen=True)
@@ -1934,9 +1938,9 @@ class Betula(_Clusterer):
         **Summarization**, present in both modes. With ``Δ = offset = Σᵢ Sᵢ``, the summary's cost
         ``ĉost(C) = Σᵢ (Sᵢ + nᵢ‖μᵢ − C‖²)`` satisfies, for every candidate ``C`` and every ``k``::
 
-            0 ≤ ĉost(C) − cost(C) ≤ 4·√(Δ · cost(C)) + 4·Δ
+            0 ≤ ĉost(C) − cost(C) ≤ 2·√(Δ · cost(C)) + 2·Δ
 
-        — a relative error of ``4√ρ + 4ρ`` at ``ρ = Δ/cost(C)``, and ``cost(C) ≥ OPT_k`` bounds it
+        — a relative error of ``2√ρ + 2ρ`` at ``ρ = Δ/cost(C)``, and ``cost(C) ≥ OPT_k`` bounds it
         uniformly. :meth:`Coreset.summary_epsilon` evaluates it, and makes you name the ``α`` it
         assumes. This is what makes the word "coreset" here a claim rather than a label.
 

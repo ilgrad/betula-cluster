@@ -17,23 +17,19 @@
 //! `ĉost` is exactly the cost of assigning every point of a leaf to the centre nearest that leaf's
 //! *centroid* — the CF identity `Σ_{p∈i} ‖p − c‖² = S_i + n_i‖μ_i − c‖²` makes it exact, not an
 //! estimate. A constrained assignment can only cost more, so `ĉost ≥ cost` always, and the gap is
-//! bounded. For a point `p` in leaf `i` at radius `r_p = ‖p − μ_i‖`, with `c_i` the centre nearest
-//! `μ_i` and `c*` the centre nearest `p`:
+//! bounded. Write `Φ_Q(C) = Σ_i n_i·d²(μ_i, C)`, so that `ĉost = Δ + Φ_Q`. `√cost` is a minimum,
+//! over assignments, of the Euclidean norm of the stacked point-to-centre differences, so it is
+//! 1-Lipschitz in the points. Moving every point of leaf `i` onto `μ_i` moves them by `√Δ` in all
+//! and turns `cost` into `Φ_Q`, so `√Φ_Q ≤ √cost + √Δ`. Squaring and adding `Δ`:
 //!
 //! ```text
-//! ‖p − c_i‖ ≤ r_p + ‖μ_i − c_i‖ ≤ r_p + ‖μ_i − c*‖ ≤ 2 r_p + ‖p − c*‖
+//! 0 ≤ ĉost(C) − cost(C) ≤ 2·√(Δ · cost(C)) + 2·Δ           for every C, every k
 //! ```
 //!
-//! — the middle step is the only place `c_i` is used, and it holds because `c_i` minimises the
-//! distance to `μ_i`. Squaring, summing over all points, and applying Cauchy-Schwarz to the cross
-//! term gives the whole bound in one line:
-//!
-//! ```text
-//! 0 ≤ ĉost(C) − cost(C) ≤ 4·√(Δ · cost(C)) + 4·Δ           for every C, every k
-//! ```
-//!
-//! So the relative error is `4√ρ + 4ρ` with `ρ = Δ / cost(C)`, and since `cost(C) ≥ OPT_k` for
-//! every `C`, `ρ ≤ Δ / OPT_k` bounds it uniformly. `Δ` is known exactly from the tree;
+//! So the relative error is `2√ρ + 2ρ` with `ρ = Δ / cost(C)`, and since `cost(C) ≥ OPT_k` for
+//! every `C`, `ρ ≤ Δ / OPT_k` bounds it uniformly. Above 1 it says nothing, and that is the usual
+//! case on high-dimensional embeddings: at 2 000 leaves `Δ` is a large share of the cost (see
+//! [`Coreset::summary_epsilon`]). `Δ` is known exactly from the tree;
 //! `OPT_k` is not, which is why [`Coreset::summary_epsilon`] makes the caller name the
 //! approximation factor it is willing to assume rather than quietly picking one.
 //!
@@ -93,8 +89,12 @@ pub struct Coreset<R> {
 }
 
 impl<R: Real> Coreset<R> {
-    /// Relative summarization error `4√ρ + 4ρ` from piece one, evaluated at
+    /// Relative summarization error `2√ρ + 2ρ` from piece one, evaluated at
     /// `ρ = alpha · offset / reference_cost`.
+    ///
+    /// A value of 1 or more is no statement. On MiniLM news embeddings, MNIST and 20-dimensional
+    /// blobs at 2 000 leaves the bound at the fitted centres' own cost reads 2.5–3.3: in high
+    /// dimension most of the cost sits inside the leaves.
     ///
     /// `alpha` is the approximation factor the caller is willing to assume for the reference
     /// solution, and it is a required argument for a reason: `reference_cost ≥ OPT_k` always, so
@@ -111,7 +111,7 @@ impl<R: Real> Coreset<R> {
             return 0.0;
         }
         let rho = alpha * self.offset.to_f64().unwrap_or(0.0) / cost;
-        4.0 * rho.max(0.0).sqrt() + 4.0 * rho.max(0.0)
+        2.0 * rho.max(0.0).sqrt() + 2.0 * rho.max(0.0)
     }
 
     /// `Σ_j w_j·d²(x_j, C) + offset` — the coreset's estimate of `ĉost(C)`.
@@ -360,7 +360,7 @@ mod tests {
                 let hat = summary_cost(&feats, &c);
                 let real = point_cost(&pts, &c);
                 assert!(hat >= real - 1e-9, "summary underestimated: {hat} < {real}");
-                let bound = 4.0 * (delta * real).sqrt() + 4.0 * delta;
+                let bound = 2.0 * (delta * real).sqrt() + 2.0 * delta;
                 assert!(
                     hat - real <= bound + 1e-9,
                     "gap {} exceeds {bound}",
@@ -378,7 +378,7 @@ mod tests {
         let delta: f64 = feats.iter().map(|f| f.ssd()).sum();
         let c = candidates(7, 3, 1).pop().unwrap();
         let real = point_cost(&pts, &c);
-        let bound = 4.0 * (delta * real).sqrt() + 4.0 * delta;
+        let bound = 2.0 * (delta * real).sqrt() + 2.0 * delta;
         assert!(
             bound < real,
             "bound {bound} is looser than the cost {real} it bounds"
@@ -469,7 +469,7 @@ mod tests {
         let cs = sensitivity_coreset(&feats, 3, 100, 0);
         let (one, four) = (cs.summary_epsilon(1.0), cs.summary_epsilon(4.0));
         assert!(one > 0.0 && four > one, "{one} then {four}");
-        // 4 rho + 4 sqrt(rho): doubling alpha at most doubles the linear half and multiplies the
+        // 2 rho + 2 sqrt(rho): doubling alpha at most doubles the linear half and multiplies the
         // square-root half by sqrt(2), so the ratio is bounded by the factor itself.
         assert!(four <= 4.0 * one, "{four} vs {one}");
     }
@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_epsilon_is_four_root_rho_plus_four_rho() {
+    fn summary_epsilon_is_two_root_rho_plus_two_rho() {
         let at = |offset: f64, reference_cost: f64| Coreset::<f64> {
             indices: Vec::new(),
             points: Vec::new(),
@@ -548,8 +548,8 @@ mod tests {
             n_leaves: 0,
         };
         // ρ = α·Δ/cost: 1/4 at α = 1 and 1/2 at α = 2.
-        assert_eq!(at(2.0, 8.0).summary_epsilon(1.0), 3.0);
-        let want = 4.0 * 0.5f64.sqrt() + 2.0;
+        assert_eq!(at(2.0, 8.0).summary_epsilon(1.0), 1.5);
+        let want = 2.0 * 0.5f64.sqrt() + 1.0;
         assert!((at(2.0, 8.0).summary_epsilon(2.0) - want).abs() < 1e-15);
         assert_eq!(at(1.0, 0.0).summary_epsilon(1.0), 0.0);
         assert_eq!(at(1.0, f64::INFINITY).summary_epsilon(1.0), 0.0);
