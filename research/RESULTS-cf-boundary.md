@@ -10,7 +10,7 @@ A cluster feature **is** that sum: `ψ(x) = (1, x, ‖x‖²)` for the spherical
 diagonal, `(1, x, xxᵀ)` for full, `(1, x, sketch)` for FD. `ClusterFeature::merge`
 (`src/feature.rs`) is the `Σ`, `push` is `ψ` followed by it, and every Phase-3 head is a `φ`.
 
-That framing replaces "the summary loses something" with three answerable questions. All three are
+That framing replaces "the summary loses something" with four answerable questions. All four are
 settled here, and none of the answers is asymptotic.
 
 ## (a) Exact — the degree-≤ 2 objectives
@@ -80,6 +80,36 @@ does not contain the information for, and the failure is not a limit — it is f
 the suite as `feature::tests::two_point_sets_can_share_a_feature_and_not_a_geometry`, which asserts
 both halves: that the features agree across all models, and that the geometry does not.
 
+### The count, by two engines, and what higher moments buy
+
+The counts above were recounted on 2026-12-04 by two engines that share no code, GAP
+(`cf_twins.g`) and PARI/GP (`cf_twins.gp`). A *twin pair of degree q* is two multisets of `n`
+integers with equal power sums `p_1 … p_q` and different multisets of pairwise gaps. The shipped
+feature keeps `p_0 … p_2` per coordinate, so it is degree 2. Both engines agree on every count:
+
+| degree kept | n = 4 | n = 5 | n = 6 | coordinates |
+|---|---|---|---|---|
+| 2 (shipped) | 24 | — | — | `[−3, 3]` |
+| 2 (shipped) | — | 22 | 60 | `[−2, 2]` |
+| 2 (shipped) | 677 | 8 801 | 68 694 | `[−6, 6]` |
+| 3 | 11 | 145 | 1 116 | `[−6, 6]` |
+| 4 | 0 | 0 | 0 | `[−6, 6]` |
+| 4 | — | — | 21 | `[−9, 9]` |
+| 5 | — | — | 3 | `[−9, 9]` |
+
+One degree-5 pair is `{−7, −7, 0, 0, 7, 7}` against `{−8, −5, −3, 3, 5, 8}`: power sums 1–5 equal,
+degree 6 not. No degree closes the blind spot. Split `0 … 2^(q+1) − 1` by the parity of the binary
+digit sum (Prouhet): the halves have equal power sums to degree `q` and differ at `q + 1`, checked
+for `q = 1 … 12`. For odd `q` their gaps differ (checked for `q = 1 … 9`); for even `q` the halves
+are mirror images, so the twin of an even degree is the next odd split. A twin exists for every
+finite set of moments; higher moments only push it to larger sets and wider ranges.
+
+They are not cheap either. A full degree-`q` moment tensor holds `binomial(d + q − 1, q)` numbers
+per leaf: at `d = 384` that is 73 920 for degree 2 and 9 511 040 for degree 3.
+
+Run: `timeout 900 gap -q -A --quitonbreak cf_twins.g` and `timeout 900 gp -q -f cf_twins.gp
+</dev/null`, from this directory. The `gp` run prints stack-size warnings; they are not errors.
+
 ## (c) The cost — an identity for the exact objectives, a measured rate for the rest
 
 For everything in the first table the usual deformation-stability *inequality* is not needed,
@@ -131,6 +161,74 @@ Two things this table does *not* say, and it matters:
   precisely because 64 dimensions put more of the leaf scatter in directions the index does not
   read — the same concentration effect recorded in the high-D notes.
 
+## (d) The k-means cost — what the features can certify, and what they cannot
+
+Leg (c) reads the k-means cost of a *whole-leaf* assignment exactly. A centroid head's centres are
+then applied to the rows, and a leaf that straddles a Voronoi boundary pays less than its whole-leaf
+price. So the question here is different: given centres `C`, what interval do the leaf features
+certify for the true cost `Φ_X(C)` of the rows? Write `Φ_Q = Σ_i n_i·min_j ‖μ_i − c_j‖²` and
+`S = Σ_i S_i`.
+
+- **Upper bound.** `Φ_X ≤ U = Φ_Q + S`, with equality when no leaf straddles a boundary. It costs
+  nothing.
+- **Uniform bound.** The square root of the cost is a minimum of Euclidean norms of the stacked
+  row-to-centre differences, so it is 1-Lipschitz in the rows. Moving every row onto its leaf mean
+  moves them by `√S` in all. So `|√Φ_X − √Φ_Q| ≤ √S`, which gives `U − Φ_X ≤ 2√(S·Φ_X) + 2S`:
+  half the constant `Coreset.summary_epsilon` used to return (`4√ρ + 4ρ`).
+- **Tight lower bound.** The cost of one leaf is the squared Wasserstein distance from its rows to
+  the best mixture of the centres. Gelbrich's bound then applies leaf by leaf:
+  `cost_i / n_i ≥ min_p ‖w̄_p‖² + BW²(Σ_i, B(p))`, where `w_j = c_j − μ_i`, `w̄_p = Σ_j p_j w_j`,
+  `B(p)` is the covariance of the centre mixture and `BW` is the Bures–Wasserstein distance. It is
+  a convex program over the simplex in `k` variables. With less knowledge of `Σ_i` it weakens in
+  closed form: the spherical feature gives `‖w̄_p‖² + (r − √tr B(p))²`, the diagonal one
+  `‖w̄_p‖² + Σ_l (σ_l − √B_ll(p))²`. For two centres it is `A − D(√(t² + σ²) − t)`, Scarf's bound
+  (`cf_certificate.mac`: every identity reduces to 0).
+
+The solver is exponentiated gradient on the simplex, and the value it reports is certified: for a
+convex `h`, `min h ≥ h(p) − (⟨∇h, p⟩ − min_j ∂_j h)` at any iterate. Each bound is asserted
+against the true cost cell by cell. The cells are the Voronoi cells of the leaf means, so a cell's
+moments and its true cost come from the same rows.
+
+Eight `kmeans` fits at seed 0 (`cf_certificate_export.py`; 20 000 rows or all of them, the leaf
+budget after the `/`). Two engines that share no code compute every number: numpy (leg (d) of
+`cf_boundary.py`) and Julia (`cf_certificate.jl`). They agree to the digits shown. About 10 000
+cells, **0 violations**:
+
+| fit | d | cells | rows / cell | U / Φ_X | L / U spherical | L / U diagonal | L / U full |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| blobs / 2000 | 2 | 1 840 | 10.9 | 1.0023 | 0.978 | 0.981 | 0.985 |
+| blobs / 2000 | 20 | 1 827 | 10.9 | 1.0000 | 0.403 | 0.485 | 0.836 |
+| news MiniLM / 2000 | 384 | 1 983 | 9.0 | 1.0102 | 0.509 | 0.552 | 0.941 |
+| news MiniLM / 200 | 384 | 183 | 97.8 | 1.0062 | 0.380 | 0.421 | 0.918 |
+| news MPNet / 2000 | 768 | 1 843 | 9.8 | 1.0105 | 0.492 | 0.537 | 0.949 |
+| CIFAR-100 CLIP / 300, k = 100 | 1 280 | 281 | 213.5 | 1.0024 | 0.232 | 0.278 | 0.824 |
+| MNIST / 2000 | 784 | 1 913 | 10.5 | 1.0132 | 0.569 | 0.706 | 0.936 |
+| MNIST / 200 | 784 | 180 | 111.1 | 1.0239 | 0.429 | 0.552 | 0.891 |
+
+Readings:
+
+- The upper bound is within 2.4 % of the truth on every fit.
+- The lower bound is limited by information, not by the proof. With the default diagonal feature
+  the certified interval is 29–72 % wide in high dimension. Even a full covariance per leaf leaves
+  5–18 %.
+- The reason is the worst case a mean and a variance allow (`cf_gauss_loss.mac`, checked by
+  definite integration). Against a Gaussian leaf, Scarf's worst case saves 1.25× as much at the
+  bisector, 13.9× at 2σ and 212× at 3σ.
+- The uniform bound used at most 1.4 % of its allowance on these fits, so `summary_epsilon` is a valid
+  statement and a loose one. At 2 000 leaves in high dimension its value is above 1, which says
+  nothing.
+
+Run:
+
+```bash
+uv run --no-sync python research/cf_certificate_export.py news 2000 20 0 20000 <dir>/news-m2000
+uv run --no-sync python research/cf_boundary.py <dir>/news-m2000 ...       # numpy engine
+julia -t 8 --startup-file=no research/cf_certificate.jl <dir>/news-m2000 ...  # Julia engine
+```
+
+The exporter reads the bench caches in `~/scikit_learn_data/betula_bench`; `blobs<d>` needs none.
+Without arguments `cf_boundary.py` runs leg (d) on two blob sets of its own leader leaves.
+
 ## What this settles
 
 1. Reading `k`-means, Ward, CH, DB or a Gaussian likelihood off the summary is **not** an
@@ -141,6 +239,9 @@ Two things this table does *not* say, and it matters:
    construction, and their docs should say so rather than quantify a tolerance.
 3. Between the two, the summarisation error is bounded by the mean leaf radius, with a constant
    measured at ≤ 0.11 for the medoid silhouette on the two datasets here.
+4. For given centres the features certify the k-means cost of the rows from above within 2.4 %, and
+   from below only as far as their second moments reach: 28–71 % of the upper bound with the
+   diagonal feature in high dimension, 82–95 % with a full covariance.
 
 Related, not duplicated: #55 (`mmd_fidelity`) measures the left-hand side of the `W₂` bound
 directly; #56 (`mixture_w2`) measures it between two fitted models; #60 fits the Zador form to the

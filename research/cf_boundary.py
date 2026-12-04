@@ -2,7 +2,7 @@
 
 Backs `research/RESULTS-cf-boundary.md`. A cluster feature is a sum-decomposition in the Deep Sets
 sense (Zaheer et al. 2017), `f(X) = phi(sum_u psi(x_u))` with `psi(x) = (1, x, x x^T)`, so it
-carries the permutation-invariant polynomials of degree <= 2 in the points and nothing else. Three
+carries the permutation-invariant polynomials of degree <= 2 in the points and nothing else. Four
 legs, one per section below, and each is a number rather than a paragraph:
 
   (a) exactness   objectives claimed exact from the summary are recomputed both ways; the residual
@@ -11,6 +11,9 @@ legs, one per section below, and each is a number rather than a paragraph:
                   whose pairwise geometry does not, then what that costs single linkage and DBSCAN
   (c) cost        the identity WCSS_points = WCSS_summary + sum of leaf scatters, and -- for an
                   index that is *not* exact -- how fast the gap closes as the leaf budget grows
+  (d) certificate the interval [L, U] the leaf moments certify for the k-means cost of given
+                  centres: U = Phi_Q + S, and Gelbrich's lower bound at the spherical, diagonal
+                  and full levels of second-moment knowledge, asserted cell by cell
 
 Legs (a) and (b) are reimplemented here from the definitions rather than called from the crate: the
 point is to have a second, independently written arithmetic to disagree with, which is the same
@@ -18,6 +21,7 @@ discipline `research/gmm_cf_estep.py` follows.
 
     uv run --no-sync python research/cf_boundary.py
     uv run --no-sync --with scikit-learn python research/cf_boundary.py   # adds the digits row
+    uv run --no-sync python research/cf_boundary.py <export dir> ...    # (d) on exported fits
 """
 
 from __future__ import annotations
@@ -374,13 +378,184 @@ def datasets(rng: np.random.Generator):
     return out
 
 
-def main() -> int:
+# ──────────────────── (d) what the features can certify about the cost ────────────────────
+
+
+def simplex_min(hg, p0: np.ndarray, scale: float, iters: int = 4000, tol: float = 1e-6):
+    """Exponentiated gradient on the simplex with backtracking, for a convex `h`.
+
+    `hg(p)` returns `(h(p), grad h(p))`. Returns `(value, certified lower bound)`: for a convex `h`
+    differentiable at `p`, `min h >= h(p) - (<g, p> - min_j g_j)` (the Frank-Wolfe gap)."""
+    p = p0.copy()
+    val, g = hg(p)
+    lower = -np.inf
+    eta = 1.0 / max(g.max() - g.min(), 1e-300)
+    for _ in range(iters):
+        gmin = g.min()
+        gap = g @ p - gmin
+        if np.isfinite(gap):
+            lower = max(lower, val - gap)
+        if gap <= tol * scale:
+            break
+        for _ in range(80):
+            q = p * np.exp(-eta * (g - gmin))
+            q = np.maximum(q / q.sum(), 1e-280)
+            new, gn = hg(q)
+            if np.isfinite(new) and new <= val + 1e-4 * (g @ q - g @ p):
+                p, val, g = q, new, gn
+                eta *= 2.0
+                break
+            eta /= 2.0
+        else:
+            break
+    return val, min(lower, val)
+
+
+def cell_bounds(z: np.ndarray, c: np.ndarray) -> tuple[float, float, float, float]:
+    """Upper bound and the three lower bounds of one cell's cost per row, from its rows `z`.
+
+    The cell's cost is the squared Wasserstein distance from its rows to the best mixture of the
+    centres, so Gelbrich's bound applies: `cost/n >= min_p |wbar_p|^2 + BW^2(Sigma, B(p))`, with
+    `w_j = c_j - mu`, `wbar_p = sum_j p_j w_j` and `B(p)` the covariance of the centre mixture.
+    Less knowledge of `Sigma` weakens it in closed form: the spherical feature knows `tr Sigma`,
+    the diagonal one `diag Sigma`, the full one `Sigma`."""
+    n, k = len(z), len(c)
+    mu = z.mean(0)
+    zc = z - mu
+    sig2 = (zc**2).sum(0) / n
+    tr = float(sig2.sum())
+    w = c - mu
+    a = (w**2).sum(1)
+    upper = tr + a.min()
+    if tr <= 0:
+        return upper, upper, upper, upper
+    gram, w2, sig, r = w @ w.T, w**2, np.sqrt(sig2), np.sqrt(tr)
+    y = zc @ w.T
+    lam, vec = np.linalg.eigh(y.T @ y / n)
+    sh = (vec * np.sqrt(np.maximum(lam, 0.0))) @ vec.T  # (W Sigma W^T)^(1/2), k x k
+    p0 = np.full(k, 0.5 / k)
+    p0[a.argmin()] += 0.5
+    scale = tr + a.min()
+
+    def spherical(p):
+        q = gram @ p
+        v = max(a @ p - p @ q, 1e-300)
+        return p @ q + (r - np.sqrt(v)) ** 2, a - (r / np.sqrt(v)) * (a - 2 * q)
+
+    def diagonal(p):
+        m = w.T @ p
+        b = np.maximum(w2.T @ p - m**2, 0.0)
+        ok = (sig > 0) & (b > 1e-300)
+        ratio = np.where(ok, sig / np.sqrt(np.where(ok, b, 1.0)), 0.0)
+        return float((m**2 + (sig - np.sqrt(b)) ** 2).sum()), w2 @ (1 - ratio) + 2 * (
+            w @ (ratio * m)
+        )
+
+    def full(p):
+        shp = sh @ p
+        ev, evec = np.linalg.eigh((sh * p) @ sh - np.outer(shp, shp))
+        keep = (ev > 1e-12 * max(ev.max(), 0.0)) & (ev > 0)
+        root = np.sqrt(np.where(keep, ev, 0.0))
+        inv = np.where(keep, 1.0 / np.where(keep, root, 1.0), 0.0)
+        rr = sh @ ((evec * inv) @ evec.T) @ sh
+        return tr + a @ p - 2 * root.sum(), a - np.diag(rr) + 2 * (rr @ p)
+
+    sph = simplex_min(spherical, p0, scale)[1]
+    dia = simplex_min(diagonal, p0, scale)[1]
+    ful = simplex_min(full, p0, scale)[1] if np.abs(sh).max() > 0 else a.min()
+    return upper, sph, dia, ful
+
+
+def nearest(x: np.ndarray, b: np.ndarray, chunk: int = 4096) -> tuple[np.ndarray, np.ndarray]:
+    nb = (b**2).sum(1)
+    idx, dmin = np.empty(len(x), dtype=np.int64), np.empty(len(x))
+    for lo in range(0, len(x), chunk):
+        xb = x[lo : lo + chunk]
+        dist = (xb**2).sum(1)[:, None] + nb[None, :] - 2 * xb @ b.T
+        idx[lo : lo + chunk] = dist.argmin(1)
+        dmin[lo : lo + chunk] = np.maximum(dist.min(1), 0.0)
+    return idx, dmin
+
+
+def certify(name: str, x: np.ndarray, leaf_means: np.ndarray, centres: np.ndarray) -> None:
+    """The certified interval `[L, U]` of the k-means cost of `centres`, cell by cell.
+
+    The cells are the Voronoi cells of the leaf means, so each cell's moments and its true cost
+    come from the same rows and every bound is asserted against the truth, cell by cell."""
+    _, rowcost = nearest(x, centres)
+    phi = float(rowcost.sum())
+    cell, _ = nearest(x, leaf_means)
+    tot = np.zeros(4)
+    scatter = between = 0.0
+    violations = 0
+    cells = np.unique(cell)
+    for j in cells:
+        rows = cell == j
+        n = int(rows.sum())
+        truth = rowcost[rows].sum() / n
+        bounds = np.array(cell_bounds(x[rows], centres))
+        violations += int((bounds[1:] > truth * (1 + 1e-7) + 1e-9).any())
+        tot += n * np.maximum(bounds, 0.0)
+        s = float(((x[rows] - x[rows].mean(0)) ** 2).sum())
+        scatter += s
+        between += n * bounds[0] - s
+    up, sph, dia, ful = tot
+    # the uniform bound and the summary_epsilon it implies: U - Phi <= 2 sqrt(S Phi) + 2 S
+    lipschitz = abs(np.sqrt(phi) - np.sqrt(between)) <= np.sqrt(scatter) * (1 + 1e-12)
+    eps_ratio = (up - phi) / max(2 * np.sqrt(scatter * phi) + 2 * scatter, 1e-300)
+    print(
+        f"    {name:<10} {x.shape[1]:>5} {len(cells):>6} {len(x) / len(cells):>9.1f} "
+        f"{up / phi:>8.4f} {sph / up:>7.3f} {dia / up:>7.3f} {ful / up:>7.3f} "
+        f"{eps_ratio:>9.3f} {violations:>6}"
+    )
+    assert violations == 0, f"{name}: a certified lower bound exceeds the true cell cost"
+    assert lipschitz and eps_ratio <= 1.0, f"{name}: the uniform bound fails"
+
+
+def read_export(path: str) -> tuple[str, np.ndarray, np.ndarray, np.ndarray]:
+    """A fit written by `cf_certificate_export.py`: rows, leaf means and centres as raw float64."""
+    import json
+    import os
+
+    with open(os.path.join(path, "meta.json")) as fh:
+        meta = json.load(fh)
+    n, d, m, k = meta["n"], meta["d"], meta["m"], meta["k"]
+
+    def read(stem: str, rows: int) -> np.ndarray:
+        return np.fromfile(os.path.join(path, f"{stem}.f64"), dtype=np.float64).reshape(rows, d)
+
+    name = f"{meta['dataset']}/{meta['max_leaves']}"
+    return name, read("X", n), read("M", m), read("C", k)
+
+
+def leg_d(rng: np.random.Generator, exports: list[str]) -> None:
+    print("\n(d) what the features can certify about the k-means cost\n")
+    print(
+        f"    {'fit':<10} {'d':>5} {'cells':>6} {'rows/cell':>9} {'U/Phi':>8} {'L/U sph':>7} "
+        f"{'diag':>7} {'full':>7} {'eps used':>9} {'viol.':>6}"
+    )
+    for d in (2, 20):
+        mu = rng.normal(0, 4, (10, d))
+        x = mu[rng.integers(0, 10, 4000)] + rng.normal(0, 1, (4000, d))
+        leaf = leader(x, (0.3 if d == 2 else 1.25) * np.sqrt(d))
+        w, means, _ = summarize(x, leaf)
+        lab = lloyd(means, w, 10, rng)
+        centres = np.stack([np.average(means[lab == j], 0, w[lab == j]) for j in np.unique(lab)])
+        certify(f"blobs{d}", x, means, centres)
+    for path in exports:
+        certify(*read_export(path))
+
+
+def main(exports: list[str]) -> int:
     rng = np.random.default_rng(SEED)
     leg_a(rng)
     leg_b()
     leg_c(rng)
+    leg_d(np.random.default_rng(SEED + 4), exports)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import sys
+
+    raise SystemExit(main(sys.argv[1:]))

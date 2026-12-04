@@ -1,0 +1,74 @@
+/* Maxima 5.50. The tight range of the k-means cost of the rows behind one clustering feature.
+   Run: timeout 120 maxima --very-quiet --suppress-input-echo -Q -b cf_certificate.mac
+   No load() is needed. */
+display2d:false$
+
+/* ---- 1. Scarf's bound: E (Z - t)_+ <= (sqrt(sigma^2 + t^2) - t)/2 for E Z = 0, Var Z = sigma^2.
+   The majorant (z - t + s)^2/(4 s) >= max(z - t, 0) for every s > 0. */
+assume(s > 0, sigma > 0, t >= 0, r > 0, D > 0, n > 0)$
+maj(z) := (z - t + s)^2/(4*s)$
+print("majorant minus (z - t) is a square:", factor(ratsimp(maj(z) - (z - t))))$
+/* E maj(Z) with E Z = 0, E Z^2 = sigma^2 */
+Emaj : ratsimp((sigma^2 + (s - t)^2)/(4*s))$
+sopt : sqrt(sigma^2 + t^2)$
+print("d/ds E maj at s* (must be 0):", radcan(subst(s = sopt, diff(Emaj, s))))$
+scarf : radcan(subst(s = sopt, Emaj))$
+print("Scarf value:", scarf)$
+print("Scarf minus (sqrt(sigma^2+t^2)-t)/2 (must be 0):",
+      radcan(scarf - (sqrt(sigma^2 + t^2) - t)/2))$
+
+/* the two-point law that attains it: Z in {t - s*, t + s*}, P(Z = t + s*) = q */
+q : (sopt - t)/(2*sopt)$
+print("two-point mean (0):", radcan(q*(t + sopt) + (1 - q)*(t - sopt)))$
+print("two-point variance minus sigma^2 (0):",
+      radcan(q*(t + sopt)^2 + (1 - q)*(t - sopt)^2 - sigma^2))$
+print("two-point E(Z-t)_+ minus Scarf (0):", radcan(q*sopt - scarf))$
+
+/* ---- 2. One leaf, two centres. A = |w1|^2 (nearest), B = |w2|^2 - |w1|^2 >= 0, D = |c1 - c2|.
+   h(p) = A + p B - 2 r D sqrt(p (1 - p)), p = share of the leaf's mass given to centre 2. */
+assume(B >= 0, p > 0, p < 1)$
+h(p) := A + p*B - 2*r*D*sqrt(p*(1 - p))$
+/* parametrise p = (1 - cos(th))/2, th in (0, %pi): sqrt(p(1-p)) = sin(th)/2 */
+hth : trigsimp(A + (1 - cos(th))/2*B - r*D*sin(th))$
+thopt : atan2(2*r*D, B)$
+hmin : radcan(trigsimp(subst(th = thopt, hth)))$
+print("min over p of h:", hmin)$
+print("minus closed form A + B/2 - sqrt(B^2 + 4 r^2 D^2)/2 (0):",
+      radcan(hmin - (A + B/2 - sqrt(B^2 + 4*r^2*D^2)/2)))$
+print("d h/d th at th* (0):", radcan(trigsimp(subst(th = thopt, diff(hth, th)))))$
+print("d2 h/d th2 at th* (> 0):", radcan(trigsimp(subst(th = thopt, diff(hth, th, 2)))))$
+/* with B = 2 D t (t = distance from the leaf mean to the bisector) */
+print("in t: A - D (sqrt(t^2 + r^2) - t), difference (0):",
+      radcan(subst(B = 2*D*t, A + B/2 - sqrt(B^2 + 4*r^2*D^2)/2)
+             - (A - D*(sqrt(t^2 + r^2) - t))))$
+
+/* numeric cross-check of the minimisation at one point, by a grid in bigfloat */
+fpprec : 40$
+vals : [A = 9/10, B = 7/5, r = 3/5, D = 23/10]$
+grid : makelist(bfloat(subst(vals, h(i/20000))), i, 1, 19999)$
+print("grid minimum     :", lmin(grid))$
+print("closed form      :", bfloat(subst(vals, A + B/2 - sqrt(B^2 + 4*r^2*D^2)/2)))$
+
+/* ---- 3. Dimension: an isotropic leaf of total variance r^2 in d coordinates has variance
+   r^2/d along c2 - c1. The loss term against the ball form (all variance along the line). */
+loss(sig2) := D*(sqrt(t^2 + sig2) - t)$
+print("series of the loss in 1/d:", taylor(subst(sig2 = r^2*x, loss(sig2)), x, 0, 2))$
+print("ratio loss(r^2/d)/loss(r^2) at t = r, d = 384:",
+      bfloat(subst([t = r, D = 1], loss(r^2/384)/loss(r^2))))$
+print("ratio at t = r/4, d = 384:",
+      bfloat(subst([t = r/4, D = 1], loss(r^2/384)/loss(r^2))))$
+
+/* ---- 4. The global triangle form against the per-leaf form, one leaf of n rows, two centres.
+   triangle: Phi_X >= (sqrt(Phi_Q) - sqrt(S))^2 with Phi_Q = n A, S = n r^2 (0 when S >= Phi_Q).
+   per leaf: Phi_X >= n (r^2 + A - D (sqrt(t^2 + r^2) - t)); upper bound n (r^2 + A). */
+tri(A, r) := if A > r^2 then (sqrt(A) - r)^2 else 0$
+tight(A, r, D, t) := r^2 + A - D*(sqrt(t^2 + r^2) - t)$
+/* the leaf mean sits on the segment c1..c2 at distance a from c1, the centres 2 apart:
+   A = a^2, D = 2, t = 1 - a */
+for a in [1/10, 3/10, 1/2, 7/10] do
+  for rr in [1/10, 3/10, 1, 3] do
+    print("a =", a, " r =", rr,
+          " triangle/upper =", float(tri(a^2, rr)/(rr^2 + a^2)),
+          " tight/upper =", float(tight(a^2, rr, 2, 1 - a)/(rr^2 + a^2)))$
+
+print("done")$
