@@ -130,6 +130,13 @@ pub struct CFTree<R: Real, C: ClusterFeature<R>, D: CFDistance<R, C>, A: CFDista
 /// reinserts only the entries the root reaches, which is every entry of a tree built by inserts.
 pub(crate) const ENTRY_GONE: usize = usize::MAX;
 
+/// Share of the total weight below which [`CFTree::decay`] drops a leaf: `2⁻⁶⁰`. A leaf that light
+/// moves no `f64` sum over the tree (the unit roundoff is `2⁻⁵³`), so dropping it changes no answer
+/// a head could compute from the tree, while keeping it costs a slot of the leaf budget and, in
+/// `f32`, ends in a weight of exactly zero. At `decay = 0.5` a leaf crosses it 60 chunks after its
+/// last row.
+pub const DEAD_SHARE: f64 = 1.0 / 1_152_921_504_606_846_976.0;
+
 /// Share of the total mass in a single leaf above which the automatic cap arms.
 ///
 /// The predictor is not a guess: over 27 cells (digits / covtype-20k / mnist-10k × 3 heads × 3
@@ -370,7 +377,13 @@ impl<R: Real, C: ClusterFeature<R>, D: CFDistance<R, C>, A: CFDistance<R, C>> CF
     }
 
     /// Exponentially decay every feature in the tree by `factor ∈ (0, 1]` — recent data dominates
-    /// without distorting cluster shapes (EWMA / concept-drift streaming).
+    /// without distorting cluster shapes (EWMA / concept-drift streaming) — then drop every leaf
+    /// whose weight has fallen below [`DEAD_SHARE`] of the total.
+    ///
+    /// A leaf no new row reaches only shrinks, and before the drop it stayed in the tree for good:
+    /// on a float32 stream at `decay = 0.5`, 24 of 212 leaves reached weight exactly 0 after 200
+    /// chunks, and `gmm` then returned one cluster where float64 returned two. The leaves also
+    /// spend the budget: in both widths the 212 leaves held 40 rows' worth of weight.
     pub fn decay(&mut self, factor: R) {
         for node in &mut self.nodes {
             node.cf.decay(factor);
@@ -383,6 +396,30 @@ impl<R: Real, C: ClusterFeature<R>, D: CFDistance<R, C>, A: CFDistance<R, C>> CF
             m.weight *= f;
             m.scatter *= f;
         }
+        self.drop_dead_leaves();
+    }
+
+    /// Drop the leaves [`Self::decay`] left below [`DEAD_SHARE`] of the total weight, and rebuild
+    /// the structure from the rest, as a rebuild does after a merge across leaves. A no-op while
+    /// every leaf holds its share, which is every tree no stream has decayed that far.
+    ///
+    /// A tree recording entry moves for a rows graph keeps its leaves: such a graph counts rows
+    /// that a decayed stream has already forgotten, and the estimator never builds one there.
+    fn drop_dead_leaves(&mut self) {
+        if self.entry_moves.is_some() {
+            return;
+        }
+        let total = self.entries.iter().fold(R::zero(), |a, e| a + e.weight());
+        if total.is_nan() || total <= R::zero() {
+            return;
+        }
+        let floor = total * R::from_f64(DEAD_SHARE).unwrap();
+        let alive: Vec<bool> = self.entries.iter().map(|e| e.weight() >= floor).collect();
+        if alive.iter().all(|&a| a) {
+            return;
+        }
+        self.drop_merged(&alive);
+        self.reinsert();
     }
 
     /// Build a tree from `n` row-major points in `flat` as `shards` independent sub-trees over
@@ -477,6 +514,18 @@ impl<R: Real, C: ClusterFeature<R>, D: CFDistance<R, C>, A: CFDistance<R, C>> CF
             }
         }
         tree.inserted = Some(seen);
+        // A shard keeps at least `max(leaf_cap, branching)` leaves whatever its slice of the budget,
+        // and re-inserting a feature never rebuilds, so below `shards · max(leaf_cap, branching)`
+        // the merged tree held more leaves than the caller allowed: 100 → 238 at 8 shards, 10 →
+        // 1 927 at 64. One rebuild merges each entry at most once, so it is repeated, as an insert
+        // stream repeats it, until the budget holds; a tree within budget is untouched.
+        while tree.entries.len() > tree.max_leaves {
+            let before = tree.entries.len();
+            tree.rebuild();
+            if tree.entries.len() == before {
+                break;
+            }
+        }
         tree
     }
 
@@ -2924,6 +2973,28 @@ mod tests {
     }
 
     #[test]
+    fn decay_drops_the_leaves_no_row_reaches_any_more() {
+        // A blob at the origin, then a stream at (100, 100) with a decay before every row: after 80
+        // halvings the origin's leaves hold 2⁻⁸⁰ of their weight, below `DEAD_SHARE` of the total.
+        let mut tree: CFTree<f32, Spherical<f32>, _, _> =
+            CFTree::new(2, 8, 8, 0.0, 200, CentroidEuclidean, CentroidEuclidean);
+        for p in pseudo(50, 2) {
+            tree.insert(&[p[0] as f32, p[1] as f32]);
+        }
+        for i in 0..80 {
+            tree.decay(0.5);
+            tree.insert(&[100.0, 100.0 + (i % 3) as f32]);
+        }
+        let total: f32 = tree.leaf_features().iter().map(|f| f.weight()).sum();
+        for f in tree.leaf_features() {
+            assert!(f.mean()[0] > 50.0, "a leaf at {:?} survived", f.mean());
+            assert!(f64::from(f.weight()) >= DEAD_SHARE * f64::from(total));
+        }
+        assert_eq!(tree.num_leaves(), 3);
+        assert_eq!(tree.validate(), Ok(()));
+    }
+
+    #[test]
     fn nearest_entry_returns_closest_in_leaf() {
         // leaf_cap large + threshold 0 ⇒ several distinct entries share one leaf; the scan must pick
         // the nearest (exercises the `entries[1..]` comparison loop).
@@ -3511,6 +3582,42 @@ mod tests {
         // ...while the count itself is all that decides it: the same count twice is bit-identical,
         // which is the half of the property `canonical_shards` turns into a promise.
         assert_eq!(means(&build(8)), means(&build(8)));
+    }
+
+    #[test]
+    fn a_sharded_build_keeps_a_budget_below_its_shards_floor() {
+        // Eight shards of `leaf_cap = 16` keep 16 leaves each at least, 128 in all, against a budget
+        // of 20: the merge used to hand the head all of them.
+        const BUDGET: usize = 20;
+        let pts = pseudo(4000, 3);
+        let flat: Vec<f64> = pts.iter().flatten().copied().collect();
+        for shards in [1, 8, 64] {
+            let t = CFTree::<f64, Spherical<f64>, _, _>::build_sharded(
+                3,
+                16,
+                16,
+                0.0,
+                BUDGET,
+                CentroidEuclidean,
+                CentroidEuclidean,
+                &flat,
+                pts.len(),
+                shards,
+                None,
+                false,
+                None,
+            );
+            assert!(
+                t.num_leaves() <= BUDGET,
+                "{shards} shards: {} leaves for a budget of {BUDGET}",
+                t.num_leaves()
+            );
+            let mass: f64 = t.leaf_features().iter().map(|f| f.weight()).sum();
+            assert_eq!(
+                mass, 4000.0,
+                "{shards} shards: the rebuild must keep every row"
+            );
+        }
     }
 
     #[test]

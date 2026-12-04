@@ -198,6 +198,17 @@ All notable changes to this project are documented here. The format follows
   (0, 1) panicked at construction. `load` also refuses a file whose tree and estimator disagree on
   the dimension, which used to load and panic in `predict`. Calls with valid values keep their
   labels; a model file holding one of these values no longer loads.
+- **A sharded build keeps `max_leaves`.** Each shard keeps at least `max(leaf_cap, branching)`
+  leaves, and merging the shards never rebuilt, so a small budget was exceeded: `max_leaves=100`
+  gave 238 leaves at 8 shards and 481 at 16, `max_leaves=10` gave 1 927 at 64. The merged tree is
+  now rebuilt until the budget holds. Builds that kept their budget are unchanged.
+- **Decay drops the leaves it has emptied.** A leaf no new row reaches only shrinks under
+  `decay < 1`, and it used to stay in the tree for good: on a float32 stream at `decay=0.5`, 24 of
+  212 leaves reached weight exactly 0 after 200 chunks, `gmm` then returned one cluster where
+  float64 returned two, and in both widths the 212 leaves held 40 rows' worth of weight. A leaf
+  below `2⁻⁶⁰` of the total weight is now dropped after each decay; it moves no `f64` sum over the
+  tree. At `decay=0.5` a leaf crosses that 60 chunks after its last row. Streams that never reach it
+  are unchanged.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.
