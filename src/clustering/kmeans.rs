@@ -785,7 +785,10 @@ pub fn equal_size<R: Real, C: ClusterFeature<R>>(
                     .sum::<f64>()
             })
             .sum();
-        let done = best - objective <= 1e-10 * best.abs();
+        // `best` starts at infinity, where `∞ − x ≤ 1e-10·∞` holds: written without the finiteness
+        // test, the loop stopped after its first transport whatever `max_iter` said, 12–30 % above
+        // the converged objective at k = 6–10 on blobs.
+        let done = best.is_finite() && best - objective <= 1e-10 * best.abs();
         best = best.min(objective);
         if done {
             break;
@@ -1801,6 +1804,47 @@ mod tests {
             let split = flow.iter().filter(|row| row.len() > 1).count();
             assert!(split < k, "seed {seed}: {split} split leaves at k = {k}");
         }
+    }
+
+    #[test]
+    fn equal_size_iterates_to_a_fixed_point() {
+        // Six groups of unequal size: the first transport moves centres, so a second one improves.
+        let mut rng = SplitMix64::new(5);
+        let mut pts = Vec::new();
+        for (c, n) in [
+            (0.0, 500),
+            (3.0, 300),
+            (6.0, 200),
+            (9.0, 100),
+            (12.0, 60),
+            (15.0, 40),
+        ] {
+            for _ in 0..n {
+                pts.push(vec![c + 2.0 * rng.next_f64(), 2.0 * rng.next_f64()]);
+            }
+        }
+        let (feats, _) = grid_micros(&pts, 0.25);
+        let start: KMeans<f64> = kmeans(&feats, 6, 100, 4, 0);
+        let copy = |k: &KMeans<f64>| KMeans {
+            labels: k.labels.clone(),
+            centers: k.centers.clone(),
+            inertia: k.inertia,
+        };
+        let one = equal_size(&feats, copy(&start), 1);
+        let done = equal_size(&feats, start, 100);
+        assert!(
+            done.inertia < one.inertia * (1.0 - 1e-3),
+            "{} vs {}",
+            done.inertia,
+            one.inertia
+        );
+        let again = equal_size(&feats, copy(&done), 1);
+        assert!(
+            again.inertia >= done.inertia * (1.0 - 1e-9),
+            "one more step lowered {} to {}",
+            done.inertia,
+            again.inertia
+        );
     }
 
     #[test]
