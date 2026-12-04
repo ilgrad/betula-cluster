@@ -6264,19 +6264,30 @@ def test_canonical_order_holds_on_csr_input_and_agrees_with_the_dense_matrix():
     assert np.array_equal(first, betula_cluster.Betula(**kw).fit_predict(x))
 
 
-def test_canonical_order_refuses_csr_indices_that_are_not_in_canonical_form():
+def test_canonical_order_reads_csr_indices_out_of_canonical_form_as_scipy_does():
     """Sorted, unique column indices are scipy's canonical form but not an invariant of the format,
-    and the merge walk that compares two sparse rows needs them. Accepting an unsorted matrix would
-    order the rows by a key that is wrong for the data, so the failure has to be loud."""
+    and the merge walk that compares two sparse rows needs them. The binding brings a matrix into
+    canonical form on a copy before any path reads it, so an unsorted matrix orders the rows by the
+    key of its own data, and the caller's matrix is left as it was."""
     sp = pytest.importorskip("scipy.sparse")
     x = _blobs(n=200, d=8, k=3, seed=8)
     x[np.abs(x) < 0.5] = 0.0
+    canonical = sp.csr_matrix(x)
     csr = sp.csr_matrix(x)
-    csr.indices[csr.indptr[0] : csr.indptr[1]] = csr.indices[csr.indptr[0] : csr.indptr[1]][::-1]
+    row = slice(csr.indptr[0], csr.indptr[1])
+    csr.indices[row], csr.data[row] = csr.indices[row][::-1].copy(), csr.data[row][::-1].copy()
     csr.has_sorted_indices = False
+    assert (csr != canonical).nnz == 0
+    given = csr.indices.copy()
 
-    with pytest.raises(ValueError, match="sort_indices"):
-        betula_cluster.Betula(n_clusters=3, max_leaves=40, canonical_order=True).fit(csr)
+    def fit(m):
+        est = betula_cluster.Betula(n_clusters=3, max_leaves=40, canonical_order=True).fit(m)
+        return est.microcluster_centers_, est.predict(x)
+
+    got, want = fit(csr), fit(canonical)
+    np.testing.assert_array_equal(got[0], want[0])
+    np.testing.assert_array_equal(got[1], want[1])
+    np.testing.assert_array_equal(csr.indices, given)
 
 
 def test_canonical_order_survives_the_sklearn_parameter_protocol():
@@ -7286,3 +7297,32 @@ def test_summary_mmd_of_a_float32_model_matches_its_float64_twin():
         got[dtype] = est.summary_mmd(x.astype(dtype), bandwidth=4.0)
     assert got[np.float64] > 1e-3
     assert abs(got[np.float32] - got[np.float64]) <= 1e-2 * got[np.float64], got
+
+
+def test_a_csr_matrix_with_duplicate_entries_is_read_as_scipy_reads_it():
+    """scipy sums a repeated (row, column) entry; the engine read each stored entry in turn, so the
+    last won and the fit saw another matrix than ``X.toarray()``: ARI 0.096 against it."""
+    sp = pytest.importorskip("scipy.sparse")
+    rng = np.random.default_rng(0)
+    data, indices, indptr = [], [], [0]
+    for i in range(300):
+        # Column 0 holds 3.1 on two rows of three: once as 3.0 + 0.1 stored twice, once as 3.1.
+        head = [[(0, 3.0), (0, 0.1)], [(0, 3.1)], [(0, 0.1)]][i % 3]
+        tail = [
+            (int(c), float(rng.normal(0, 0.01))) for c in rng.choice(range(2, 12), 3, replace=False)
+        ]
+        for c, v in head + tail:
+            indices.append(c)
+            data.append(v)
+        indptr.append(len(indices))
+    x = sp.csr_matrix((np.array(data), np.array(indices), np.array(indptr)), shape=(300, 12))
+    assert not x.has_canonical_format
+    canonical = x.copy()
+    canonical.sum_duplicates()
+    est = betula_cluster.Betula(n_clusters=2, method="kmeans", max_leaves=100, seed=0)
+    np.testing.assert_array_equal(est.fit_predict(x), est.fit_predict(canonical))
+    one_shot = betula_cluster.fit_predict_sparse(x, n_clusters=2, seed=0)
+    np.testing.assert_array_equal(
+        one_shot, betula_cluster.fit_predict_sparse(canonical, n_clusters=2, seed=0)
+    )
+    assert not x.has_canonical_format, "the caller's matrix is left as it was"

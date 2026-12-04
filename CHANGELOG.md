@@ -245,6 +245,11 @@ All notable changes to this project are documented here. The format follows
   `n_clusters`: asked for 150 on a rows graph it returned 124 while 13 of its 18 partitions held 150
   or more. A partition with enough communities of any size now ranks next, and the heaviest small
   ones are counted up to `n_clusters`, as the docstring promised. Only such requests change.
+- **A CSR matrix with duplicate entries is read the way scipy reads it.** scipy sums a repeated
+  `(row, column)` entry; the estimator read each stored entry in turn, so the last one won (ARI 0.096
+  against the dense fit on a fixture, 1.000 after `sum_duplicates()`). A matrix not in canonical
+  form is now summed and sorted once, on a copy, before either path reads it, so
+  `canonical_order=True` also takes a matrix with unsorted indices instead of raising.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.

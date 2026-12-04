@@ -681,6 +681,12 @@ def _to_csr(X):
     if not hasattr(X, "tocsr"):
         return None
     m = X.tocsr()
+    if not m.has_canonical_format:
+        # scipy reads a repeated (row, column) entry as the sum of its values; the engine reads
+        # each stored entry in turn, so the last one won. Summing once here, on a copy (``tocsr`` of
+        # a CSR matrix is the caller's own object), gives every path scipy's meaning.
+        m = m.copy()
+        m.sum_duplicates()
     return (
         np.ascontiguousarray(m.data, dtype=np.float64),
         np.ascontiguousarray(m.indices, dtype=np.int64),
