@@ -229,6 +229,12 @@ All notable changes to this project are documented here. The format follows
   first objective against an initial infinity, where `∞ − x ≤ 1e-10·∞` holds, so the loop stopped
   after one balanced assignment whatever `max_iter` said: 12–30 % above the converged objective at
   k = 6–10 on blobs. Labels of `equal_size=True` change; the keyword is new in this release.
+- **`resolution="auto"` returns `n_clusters` whenever some probed resolution holds that many
+  communities of any size.** When no resolution gave `n_clusters` communities above the 0.5 % floor,
+  the search kept the one nearest from below in that count, and the merge step could not bring it to
+  `n_clusters`: asked for 150 on a rows graph it returned 124 while 13 of its 18 partitions held 150
+  or more. A partition with enough communities of any size now ranks next, and the heaviest small
+  ones are counted up to `n_clusters`, as the docstring promised. Only such requests change.
 - **USAGE no longer reads the hyperbolic head's 0.14 ARI drift under a boost as geometry.** At 500
   and 2 000 leaves, a relative jitter of `1e−12` moves the partition as far as the boost did; over 15
   draws per cell the default tree reads 0.61–0.65 at every `φ`.

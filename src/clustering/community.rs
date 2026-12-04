@@ -225,31 +225,48 @@ fn counted_communities(labels: &[usize], mass: &[f64]) -> usize {
     held.iter().filter(|&&h| h >= floor).count()
 }
 
+/// Communities of `labels` of any size.
+fn distinct_communities(labels: &[usize]) -> usize {
+    let mut seen = vec![false; labels.iter().max().map_or(0, |&l| l + 1)];
+    labels.iter().for_each(|&l| seen[l] = true);
+    seen.iter().filter(|&&s| s).count()
+}
+
 /// The partition `run(γ)` returns at the resolution whose [`counted_communities`] is `k`, and that
 /// resolution, found by bisection on `log γ` over `[1e-4, 1]`, the upper end raised fourfold up to
 /// 64 while it gives fewer than `k`. The count is not monotone in `γ`, so the search is bounded at
 /// 14 halvings. Short of `k` exactly it returns the partition with the fewest counted communities
-/// above `k`, which [`to_k`] merges down; only when no resolution reached `k` does it return the
-/// one that came nearest from below. The first found wins a tie.
+/// above `k`, which [`to_k`] merges down. When no resolution reached `k` counted communities, a
+/// partition with `k` or more of any size comes next — [`to_k`] counts the heaviest of the small
+/// ones up to `k` — and only when none has that many does it return the one that came nearest
+/// from below. The first found wins a tie.
+///
+/// Without the middle rank the search kept the most counted communities below `k`, and asked for
+/// 150 on a rows graph it returned 124 while 13 of its 18 partitions held 150 or more.
 fn for_k(k: usize, mass: &[f64], run: impl Fn(f64) -> Vec<usize>) -> (Vec<usize>, f64) {
-    // Over `k` ranks before under it, nearer before farther.
-    let rank = |got: usize| (got < k, got.abs_diff(k));
+    // Over `k` ranks before under it, a partition `to_k` can still bring to `k` before one it
+    // cannot, nearer before farther.
+    let rank = |labels: &[usize]| {
+        let got = counted_communities(labels, mass);
+        (got < k, distinct_communities(labels) < k, got.abs_diff(k))
+    };
     let (mut lo, mut hi) = (1e-4_f64, 1.0_f64);
     let mut labels = run(hi);
     while counted_communities(&labels, mass) < k && hi < 64.0 {
         hi *= 4.0;
         labels = run(hi);
     }
-    let mut best = (rank(counted_communities(&labels, mass)), labels, hi);
+    let mut best = (rank(&labels), labels, hi);
     for _ in 0..14 {
-        if best.0 == (false, 0) {
+        if best.0 == (false, false, 0) {
             break;
         }
         let mid = (lo * hi).sqrt();
         let labels = run(mid);
         let got = counted_communities(&labels, mass);
-        if rank(got) < best.0 {
-            best = (rank(got), labels, mid);
+        let r = rank(&labels);
+        if r < best.0 {
+            best = (r, labels, mid);
         }
         if got < k {
             lo = mid;
@@ -3219,6 +3236,29 @@ mod tests {
             .unwrap();
         assert_eq!(labels[last], labels[nearest]);
         assert_eq!(n_distinct(&labels), n_distinct(&labels[..last]));
+    }
+
+    /// No resolution gives `k` counted communities: one with `k` of any size beats one nearer `k`
+    /// in counted communities alone, because `to_k` can bring only the first to `k`.
+    #[test]
+    fn the_resolution_search_prefers_a_partition_to_k_can_complete() {
+        // 1 000 leaves of unit mass, so a community counts at 5 leaves. Below γ = 4 the graph cuts
+        // into four large communities (4 counted, 4 in all); from γ = 4 into three large ones and
+        // three single leaves (3 counted, 6 in all).
+        let mass = vec![1.0; 1000];
+        let run = |gamma: f64| -> Vec<usize> {
+            if gamma < 4.0 {
+                (0..1000).map(|i| i / 250).collect()
+            } else {
+                (0..1000)
+                    .map(|i| if i < 3 { 3 + i } else { (i - 3) / 333 })
+                    .collect()
+            }
+        };
+        let (labels, gamma) = for_k(5, &mass, run);
+        assert!(gamma >= 4.0, "kept γ = {gamma}");
+        assert_eq!(distinct_communities(&labels), 6);
+        assert_eq!(counted_communities(&labels, &mass), 3);
     }
 
     /// A community counts toward a requested number only at 0.5 % of the mass or more.
