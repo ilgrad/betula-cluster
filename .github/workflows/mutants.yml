@@ -123,10 +123,15 @@ jobs:
         # default policy, `stop`, would end cargo-mutants too and lose the shard all the same. `sudo`
         # because a hosted runner has no user systemd instance; `--uid` drops back to the runner
         # user, and `env PATH=` restores the toolchain path sudo's secure_path removes.
+        #
+        # `NEXTEST_PROFILE=mutants` runs the 35 slowest tests last (.config/nextest.toml). On run
+        # 46461193437, 24 shards hit the 300-minute limit, and a caught mutant there cost 1 300 to
+        # 1 900 s: nextest stops at the first failure, but the failing test came after minutes-long
+        # tests of other modules. Those 35 tests are 1 455 of the suite's 1 746 test-seconds.
         run: |
           sudo -E systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" \
             -p MemoryMax=12G -p MemorySwapMax=0 -p OOMPolicy=continue -- \
-            env PATH="$PATH" \
+            env PATH="$PATH" NEXTEST_PROFILE=mutants \
             cargo mutants --shard "${{ matrix.shard }}/$SHARDS" -j4 --test-tool nextest || {
             rc=$?
             [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ] || exit "$rc"

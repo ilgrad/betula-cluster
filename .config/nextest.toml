@@ -1,0 +1,53 @@
+# nextest profiles. `mutants` is selected by the scheduled mutation run (.github/workflows/mutants.yml,
+# `NEXTEST_PROFILE=mutants`); everything else uses the default profile.
+#
+# A caught mutant ends at its first failing test, since nextest stops on the first failure, so
+# its cost is the time of the tests that run before that failure. On the baseline of run
+# 46461193437, the 35 tests listed below took 1 455 of the suite's 1 746 test-seconds, and the
+# other 1 066 tests took 291. In the default order a stream.rs mutant failed at test 876 of 1101,
+# behind four of these, and cost 1 500 s under -j4. Run last, they are paid only by a mutant that
+# no faster test catches. A renamed test drops out of the filter: its mutants get slower, never
+# wrongly scored.
+
+[profile.mutants]
+fail-fast = true
+
+[[profile.mutants.overrides]]
+filter = """
+  test(=clustering::community::tests::later_passes_recover_what_one_pass_misses_and_never_lower_the_modularity) |
+  test(=clustering::community::tests::one_pass_keeps_the_released_labels) |
+  test(=clustering::community::tests::the_stable_resolution_finds_planar_blobs_that_gamma_one_cuts_into_patches) |
+  test(=clustering::dcdist::tests::a_chain_dendrogram_does_not_overflow_the_stack) |
+  test(=clustering::gmm::tests::the_full_bic_search_minimises_an_independently_counted_penalty) |
+  test(=clustering::gmm_toeplitz::tests::em_stops_where_the_likelihood_stops_moving) |
+  test(=clustering::gmm_toeplitz::tests::gs_mle_clusters_ar_mixture) |
+  test(=clustering::gmm_toeplitz::tests::gs_mle_recovers_long_lag_echo) |
+  test(=clustering::gmm_toeplitz::tests::the_gs_head_keeps_the_best_of_its_own_restart_count) |
+  test(=clustering::gmm_toeplitz::tests::the_mixture_fit_moves_only_its_levels_when_the_data_shifts_by_a_constant) |
+  test(=clustering::gmm_toeplitz::tests::toeplitz_auto_k_recovers_count) |
+  test(=clustering::gmm_toeplitz::tests::toeplitz_full_auto_k_produces_pd_covariance) |
+  test(=clustering::gmm_toeplitz::tests::toeplitz_full_clusters_ar_mixture) |
+  test(=clustering::kmeans::tests::after_hartigan_no_single_leaf_move_lowers_the_point_sse) |
+  test(=clustering::mfa::tests::auto_k_does_not_split_a_single_blob) |
+  test(=clustering::mfa::tests::auto_k_keeps_the_fixed_k_fit_at_its_choice) |
+  test(=clustering::mfa::tests::diagonal_noise_beats_isotropic_where_the_axes_have_different_scales) |
+  test(=clustering::nmf::tests::overcomplete_rank_keeps_components_alive) |
+  test(=clustering::scalespace::tests::scale_space_recovers_many_clusters) |
+  test(=clustering::scalespace::tests::the_modes_do_not_depend_on_the_units_in_high_dimension) |
+  test(=clustering::spectral::tests::below_the_dense_graph_cap_the_head_uses_the_exact_builder) |
+  test(=clustering::spectral::tests::the_chebyshev_solver_finds_the_subspace_the_exact_one_does) |
+  test(=clustering::spectral::tests::the_shipped_head_is_the_alpha_the_constant_names) |
+  test(=clustering::watson::tests::auto_k_picks_the_axis_count_by_bic) |
+  test(=kmeans_through_the_tree_reaches_the_gaussian_population_optimum) |
+  test(=model::tests::auto_k_max_is_the_override_that_lets_a_sweep_reach_the_same_count) |
+  test(=model::tests::cluster_leaves_dispatches_every_method_and_auto_k) |
+  test(=model::tests::every_head_takes_its_automatic_arm_only_when_k_is_zero) |
+  test(=model::tests::no_automatic_selector_is_maximised_by_one_cluster_per_leaf) |
+  test(=model::tests::only_the_selectors_that_pay_for_a_wider_search_are_bounded_by_the_default) |
+  test(=sparse::tests::the_vmf_head_agrees_with_its_own_mixture_once_the_rows_are_directions) |
+  test(=stream::drift_tests::a_stationary_stream_stays_under_the_false_positive_rate_delta_promises) |
+  test(=the_covariance_heads_hold_no_dense_matrix_for_a_diagonal_leaf) |
+  test(=the_toeplitz_head_is_translation_invariant_and_not_invariant_under_reordering_the_coordinates) |
+  test(=tree::tests::a_beam_wider_than_the_tree_is_the_exact_scan)
+"""
+priority = -100
